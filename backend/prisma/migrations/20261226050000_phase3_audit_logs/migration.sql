@@ -1,0 +1,27 @@
+CREATE TYPE "AuditAction" AS ENUM (
+  'USER_REGISTERED', 'USER_ACCOUNT_UPDATED', 'PASSWORD_CHANGED',
+  'TOURNAMENT_CREATED', 'TOURNAMENT_UPDATED', 'TOURNAMENT_PUBLISHED',
+  'TOURNAMENT_UNPUBLISHED', 'TOURNAMENT_CANCELLED', 'TEAM_CREATED',
+  'TEAM_UPDATED', 'TEAM_MEMBER_ADDED', 'TEAM_MEMBER_REMOVED',
+  'TEAM_CAPTAIN_CHANGED', 'TEAM_INVITATION_CREATED', 'TEAM_INVITATION_ACCEPTED',
+  'TEAM_INVITATION_REJECTED', 'REGISTRATION_CREATED', 'REGISTRATION_CANCELLED',
+  'FIXTURE_GENERATED', 'FIXTURE_PUBLISHED', 'MATCH_RESULT_UPDATED',
+  'MATCH_COMPLETED', 'MATCH_STATUS_UPDATED', 'MATCH_RESCHEDULED',
+  'LEADERBOARD_RECALCULATED'
+);
+
+CREATE TABLE "audit_events" (
+  "id" TEXT NOT NULL,
+  "actor_id" TEXT NOT NULL,
+  "action" "AuditAction" NOT NULL,
+  "entity_type" TEXT NOT NULL,
+  "entity_id" TEXT NOT NULL,
+  "details" JSONB,
+  "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "audit_events_pkey" PRIMARY KEY ("id")
+);
+
+CREATE INDEX "audit_events_actor_id_created_at_idx" ON "audit_events"("actor_id", "created_at");
+CREATE INDEX "audit_events_action_created_at_idx" ON "audit_events"("action", "created_at");
+CREATE INDEX "audit_events_entity_type_entity_id_idx" ON "audit_events"("entity_type", "entity_id");
+ALTER TABLE "audit_events" ADD CONSTRAINT "audit_events_actor_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "users"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
