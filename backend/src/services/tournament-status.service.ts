@@ -6,7 +6,6 @@ export async function synchronizeTournamentStatuses(now = new Date()) {
     where: {
       status: {
         in: [
-          TournamentStatus.DRAFT,
           TournamentStatus.PUBLISHED,
           TournamentStatus.REGISTRATION_CLOSED,
           TournamentStatus.ONGOING,
@@ -79,7 +78,11 @@ export async function synchronizeTournamentStatus(tournamentId: string, now = ne
     },
   });
   if (!tournament) return null;
-  if (tournament.status === TournamentStatus.CANCELLED || tournament.status === TournamentStatus.COMPLETED) {
+  if (
+    tournament.status === TournamentStatus.DRAFT ||
+    tournament.status === TournamentStatus.CANCELLED ||
+    tournament.status === TournamentStatus.COMPLETED
+  ) {
     return tournament.status;
   }
 

@@ -42,7 +42,6 @@ export function TournamentsPage() {
       const data = await listTournamentsApi({
         page,
         limit: 9,
-        status: 'PUBLISHED',
         search: appliedFilters.search || undefined,
         sport: appliedFilters.sport || undefined,
         location: appliedFilters.location || undefined,

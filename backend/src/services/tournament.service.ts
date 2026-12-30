@@ -45,12 +45,18 @@ const activeRegistrationStatuses: RegistrationStatus[] = [
   RegistrationStatus.CONFIRMED,
 ];
 
+export const PUBLIC_TOURNAMENT_STATUSES: TournamentStatus[] = [
+  TournamentStatus.PUBLISHED,
+  TournamentStatus.REGISTRATION_CLOSED,
+  TournamentStatus.ONGOING,
+  TournamentStatus.COMPLETED,
+];
+
 const tournamentInclude = {
   organizer: {
     select: {
       id: true,
       name: true,
-      email: true,
     },
   },
   _count: {
@@ -293,21 +299,23 @@ export async function listTournaments(
       where.status = query.status;
     }
   } else if (requester?.role === Role.ORGANIZER) {
-    if (query.status && query.status !== TournamentStatus.PUBLISHED) {
+    if (query.status && !PUBLIC_TOURNAMENT_STATUSES.includes(query.status)) {
       where.status = query.status;
       where.organizerId = requester.id;
+    } else if (query.status) {
+      where.status = query.status;
     } else {
-      where.status = TournamentStatus.PUBLISHED;
+      where.status = { in: PUBLIC_TOURNAMENT_STATUSES };
     }
   } else {
-    if (query.status && query.status !== TournamentStatus.PUBLISHED) {
+    if (query.status && !PUBLIC_TOURNAMENT_STATUSES.includes(query.status)) {
       throw new AppError(
         403,
-        'Only published tournaments are visible to players and public users.',
+        'Only publicly visible tournaments can be accessed by players and public users.',
         'FORBIDDEN'
       );
     }
-    where.status = TournamentStatus.PUBLISHED;
+    where.status = query.status ? query.status : { in: PUBLIC_TOURNAMENT_STATUSES };
   }
 
   const skip = (query.page - 1) * query.limit;
@@ -384,10 +392,10 @@ export async function getTournamentById(
   const isOwnerOrAdmin =
     requester?.role === Role.ADMIN || requester?.id === tournament.organizerId;
 
-  if (tournament.status === TournamentStatus.DRAFT && !isOwnerOrAdmin) {
+  if (!PUBLIC_TOURNAMENT_STATUSES.includes(tournament.status) && !isOwnerOrAdmin) {
     throw new AppError(
       403,
-      'You do not have permission to view this draft tournament.',
+      'You do not have permission to view this tournament.',
       'FORBIDDEN'
     );
   }
@@ -648,52 +656,125 @@ export async function unpublishTournament(
   tournamentId: string,
   requester: { id: string; role: Role }
 ) {
-  return transitionTournamentStatus(
-    tournamentId,
-    requester,
-    TournamentStatus.PUBLISHED,
-    TournamentStatus.DRAFT,
-    AuditAction.TOURNAMENT_UNPUBLISHED,
-    (status) =>
-      `Cannot unpublish tournament from status ${status}. Only PUBLISHED tournaments can be unpublished.`
-  );
+  const updated = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "tournaments" WHERE id = ${tournamentId} FOR UPDATE`;
+
+    const existing = await tx.tournament.findUnique({
+      where: { id: tournamentId },
+    });
+
+    if (!existing) {
+      throw new AppError(404, 'Tournament not found.', 'TOURNAMENT_NOT_FOUND');
+    }
+
+    assertTournamentOwnerOrAdmin(existing.organizerId, requester);
+
+    if (existing.status !== TournamentStatus.PUBLISHED) {
+      throw new AppError(
+        409,
+        `Cannot unpublish tournament from status ${existing.status}. Only PUBLISHED tournaments can be unpublished.`,
+        'INVALID_STATUS_TRANSITION'
+      );
+    }
+
+    const activeRegistrationsCount = await tx.registration.count({
+      where: {
+        tournamentId,
+        status: {
+          in: [
+            RegistrationStatus.CONFIRMED,
+            RegistrationStatus.PENDING,
+            RegistrationStatus.WAITLISTED,
+          ],
+        },
+      },
+    });
+
+    if (activeRegistrationsCount > 0) {
+      throw new AppError(
+        409,
+        'Cannot unpublish a tournament that has existing registrations.',
+        'ACTIVE_REGISTRATIONS_EXIST'
+      );
+    }
+
+    const saved = await tx.tournament.update({
+      where: { id: tournamentId },
+      data: { status: TournamentStatus.DRAFT },
+      include: tournamentInclude,
+    });
+
+    await createAuditLogTx(tx, {
+      actorId: requester.id,
+      action: AuditAction.TOURNAMENT_UNPUBLISHED,
+      entityType: 'Tournament',
+      entityId: saved.id,
+      details: { status: TournamentStatus.DRAFT },
+    });
+
+    return saved;
+  });
+
+  return formatTournament(updated);
 }
 
 export async function cancelTournament(
   tournamentId: string,
   requester: { id: string; role: Role }
 ) {
-  const existing = await prisma.tournament.findUnique({
-    where: { id: tournamentId },
-  });
-
-  if (!existing) {
-    throw new AppError(404, 'Tournament not found.', 'TOURNAMENT_NOT_FOUND');
-  }
-
-  assertTournamentOwnerOrAdmin(existing.organizerId, requester);
-
-  if (
-    existing.status === TournamentStatus.CANCELLED ||
-    existing.status === TournamentStatus.COMPLETED
-  ) {
-    throw new AppError(
-      409,
-      `Cannot cancel tournament with status ${existing.status}.`,
-      'INVALID_STATUS_TRANSITION'
-    );
-  }
-
   const updated = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "tournaments" WHERE id = ${tournamentId} FOR UPDATE`;
+
+    const existing = await tx.tournament.findUnique({
+      where: { id: tournamentId },
+    });
+
+    if (!existing) {
+      throw new AppError(404, 'Tournament not found.', 'TOURNAMENT_NOT_FOUND');
+    }
+
+    assertTournamentOwnerOrAdmin(existing.organizerId, requester);
+
+    if (
+      existing.status === TournamentStatus.CANCELLED ||
+      existing.status === TournamentStatus.COMPLETED
+    ) {
+      throw new AppError(
+        409,
+        `Cannot cancel tournament with status ${existing.status}.`,
+        'INVALID_STATUS_TRANSITION'
+      );
+    }
+
+    const registrations = await tx.registration.findMany({
+      where: {
+        tournamentId,
+        status: {
+          in: [
+            RegistrationStatus.CONFIRMED,
+            RegistrationStatus.PENDING,
+            RegistrationStatus.WAITLISTED,
+          ],
+        },
+      },
+      select: { id: true, playerId: true, team: { select: { captainId: true } } },
+    });
+
+    if (registrations.length > 0) {
+      await tx.registration.updateMany({
+        where: {
+          id: { in: registrations.map((r) => r.id) },
+        },
+        data: { status: RegistrationStatus.CANCELLED },
+      });
+    }
+
     const tournament = await tx.tournament.update({
       where: { id: tournamentId },
       data: { status: TournamentStatus.CANCELLED },
       include: tournamentInclude,
     });
-    const registrations = await tx.registration.findMany({
-      where: { tournamentId, status: { in: [RegistrationStatus.CONFIRMED, RegistrationStatus.PENDING, RegistrationStatus.WAITLISTED] } },
-      select: { playerId: true, team: { select: { captainId: true } } },
-    });
+
     for (const registration of registrations) {
       const recipientId = registration.playerId || registration.team?.captainId;
       if (recipientId) {
@@ -712,7 +793,10 @@ export async function cancelTournament(
       action: AuditAction.TOURNAMENT_CANCELLED,
       entityType: 'Tournament',
       entityId: tournamentId,
-      details: { status: TournamentStatus.CANCELLED },
+      details: {
+        status: TournamentStatus.CANCELLED,
+        cancelledRegistrationsCount: registrations.length,
+      },
     });
     return tournament;
   });

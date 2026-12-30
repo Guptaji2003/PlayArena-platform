@@ -16,6 +16,29 @@ import { AppError } from '../utils/appError';
 import { asyncHandler } from '../utils/asyncHandler';
 import { parseWithSchema, uuidParamSchema } from '../utils/validate';
 
+const SUPPORTED_TOURNAMENT_FORMATS = [
+  'ROUND_ROBIN',
+  'KNOCKOUT',
+  'DOUBLE_ELIMINATION',
+  'GROUP_KNOCKOUT',
+] as const;
+
+type SupportedTournamentFormat = (typeof SUPPORTED_TOURNAMENT_FORMATS)[number];
+
+export function parseSupportedTournamentFormat(value: string): SupportedTournamentFormat | null {
+  const normalized = value
+    .trim()
+    .toUpperCase()
+    .replace(/[_\s+\-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+  if (normalized === 'ROUND_ROBIN' || normalized === 'ROUNDROBIN') return 'ROUND_ROBIN';
+  if (normalized === 'KNOCKOUT' || normalized === 'SINGLE_ELIMINATION') return 'KNOCKOUT';
+  if (normalized === 'DOUBLE_ELIMINATION') return 'DOUBLE_ELIMINATION';
+  if (normalized === 'GROUP_KNOCKOUT' || normalized === 'GROUP_STAGE_KNOCKOUT') return 'GROUP_KNOCKOUT';
+  return null;
+}
+
 const dateFieldSchema = z.coerce.date({
   required_error: 'Date is required',
   invalid_type_error: 'Invalid date format',
@@ -29,7 +52,20 @@ const createTournamentSchema = z.object({
     .min(10, 'Description must be at least 10 characters')
     .max(5000),
   sport: z.string().trim().min(2, 'Sport is required').max(80),
-  format: z.string().trim().min(2, 'Format is required').max(80),
+  format: z
+    .string({ required_error: 'Format is required' })
+    .trim()
+    .transform((val, ctx) => {
+      const canonical = parseSupportedTournamentFormat(val);
+      if (!canonical) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Format must be one of: ${SUPPORTED_TOURNAMENT_FORMATS.join(', ')}`,
+        });
+        return z.NEVER;
+      }
+      return canonical;
+    }),
   registrationType: z.nativeEnum(RegistrationType),
   maxParticipants: z.coerce
     .number()

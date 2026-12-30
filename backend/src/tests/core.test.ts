@@ -12,7 +12,8 @@ process.env.JWT_SECRET =
 
 import { createApp } from '../app';
 import { authorizeRoles } from '../middleware/auth';
-import { validateTournamentDates } from '../services/tournament.service';
+import { parseSupportedTournamentFormat } from '../controllers/tournament.controller';
+import { PUBLIC_TOURNAMENT_STATUSES, validateTournamentDates } from '../services/tournament.service';
 import { AppError } from '../utils/appError';
 
 function requestJson(
@@ -168,5 +169,24 @@ test('HTTP server enforces JWT auth, validation, and 404 handling', async () => 
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test('parseSupportedTournamentFormat restricts formats to the four supported values', () => {
+  assert.equal(parseSupportedTournamentFormat('ROUND_ROBIN'), 'ROUND_ROBIN');
+  assert.equal(parseSupportedTournamentFormat('Round Robin'), 'ROUND_ROBIN');
+  assert.equal(parseSupportedTournamentFormat('Knockout'), 'KNOCKOUT');
+  assert.equal(parseSupportedTournamentFormat('Single Elimination'), 'KNOCKOUT');
+  assert.equal(parseSupportedTournamentFormat('DOUBLE_ELIMINATION'), 'DOUBLE_ELIMINATION');
+  assert.equal(parseSupportedTournamentFormat('Group Stage + Knockout'), 'GROUP_KNOCKOUT');
+  assert.equal(parseSupportedTournamentFormat('Swiss'), null);
+});
+
+test('PUBLIC_TOURNAMENT_STATUSES includes active and completed public states without DRAFT or CANCELLED', () => {
+  assert.deepEqual(PUBLIC_TOURNAMENT_STATUSES, [
+    'PUBLISHED',
+    'REGISTRATION_CLOSED',
+    'ONGOING',
+    'COMPLETED',
+  ]);
 });
 
