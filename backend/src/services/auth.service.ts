@@ -5,7 +5,7 @@ import { getEnv } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { JwtPayloadData } from '../types/auth';
 import { AppError } from '../utils/appError';
-import { createAuditLog } from './audit.service';
+import { createAuditLogTx } from './audit.service';
 
 export const publicUserSelect = {
   id: true,
@@ -63,22 +63,26 @@ export async function registerUser(input: RegisterInput) {
   const env = getEnv();
   const hashedPassword = await bcrypt.hash(input.password, env.bcryptSaltRounds);
 
-  const user = await prisma.user.create({
-    data: {
-      name: input.name.trim(),
-      email: normalizedEmail,
-      password: hashedPassword,
-      role: input.role,
-    },
-    select: publicUserSelect,
-  });
+  const user = await prisma.$transaction(async (tx) => {
+    const created = await tx.user.create({
+      data: {
+        name: input.name.trim(),
+        email: normalizedEmail,
+        password: hashedPassword,
+        role: input.role,
+      },
+      select: publicUserSelect,
+    });
 
-  await createAuditLog({
-    actorId: user.id,
-    action: AuditAction.USER_REGISTERED,
-    entityType: 'User',
-    entityId: user.id,
-    details: { role: user.role },
+    await createAuditLogTx(tx, {
+      actorId: created.id,
+      action: AuditAction.USER_REGISTERED,
+      entityType: 'User',
+      entityId: created.id,
+      details: { role: created.role },
+    });
+
+    return created;
   });
 
   const token = signAccessToken({

@@ -84,6 +84,9 @@ export const adminListUsers = asyncHandler(async (req: Request, res: Response) =
 
 export const adminSetUserSuspensionHandler = asyncHandler(async (req: Request, res: Response) => {
   if (!req.user) throw new AppError(401, 'Authentication required.', 'UNAUTHORIZED');
+  if (req.user.role !== Role.ADMIN) {
+    throw new AppError(403, 'Only administrators can modify user suspension status.', 'FORBIDDEN');
+  }
   const userId = parseWithSchema(uuidParamSchema, req.params.userId, 'Invalid user ID');
   const schema = z.object({ suspended: z.boolean() });
   const input = parseWithSchema(schema, req.body);

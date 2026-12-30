@@ -4,7 +4,7 @@ import { getEnv } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { publicUserSelect } from './auth.service';
 import { AppError } from '../utils/appError';
-import { createAuditLog } from './audit.service';
+import { createAuditLogTx } from './audit.service';
 
 export interface UpdateProfileInput {
   name?: string;
@@ -84,21 +84,24 @@ export async function updateUserProfile(userId: string, input: UpdateProfileInpu
     return user;
   }
 
-  const updated = await prisma.user.update({
-    where: { id: userId },
-    data: updateData,
-    select: publicUserSelect,
-  });
-  await createAuditLog({
-    actorId: userId,
-    action: input.newPassword !== undefined ? AuditAction.PASSWORD_CHANGED : AuditAction.USER_ACCOUNT_UPDATED,
-    entityType: 'User',
-    entityId: userId,
-    details: {
-      ...(input.name !== undefined ? { nameChanged: true } : {}),
-      ...(input.email !== undefined ? { emailChanged: true } : {}),
-      ...(input.newPassword !== undefined ? { passwordChanged: true } : {}),
-    },
+  const updated = await prisma.$transaction(async (tx) => {
+    const saved = await tx.user.update({
+      where: { id: userId },
+      data: updateData,
+      select: publicUserSelect,
+    });
+    await createAuditLogTx(tx, {
+      actorId: userId,
+      action: input.newPassword !== undefined ? AuditAction.PASSWORD_CHANGED : AuditAction.USER_ACCOUNT_UPDATED,
+      entityType: 'User',
+      entityId: userId,
+      details: {
+        ...(input.name !== undefined ? { nameChanged: true } : {}),
+        ...(input.email !== undefined ? { emailChanged: true } : {}),
+        ...(input.newPassword !== undefined ? { passwordChanged: true } : {}),
+      },
+    });
+    return saved;
   });
   return updated;
 }
@@ -118,25 +121,37 @@ export async function setUserSuspension(
 
   const existing = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true },
+    select: { id: true, role: true },
   });
 
   if (!existing) {
     throw new AppError(404, 'User not found.', 'USER_NOT_FOUND');
   }
 
-  const updated = await prisma.user.update({
-    where: { id: userId },
-    data: { isSuspended: suspended, suspendedAt: suspended ? new Date() : null },
-    select: publicUserSelect,
-  });
+  if (existing.role === Role.ADMIN) {
+    throw new AppError(
+      403,
+      'Administrator accounts cannot be suspended.',
+      'ADMIN_SUSPENSION_FORBIDDEN'
+    );
+  }
 
-  await createAuditLog({
-    actorId: requesterId || userId,
-    action: AuditAction.USER_ACCOUNT_UPDATED,
-    entityType: 'User',
-    entityId: userId,
-    details: { suspended },
+  const updated = await prisma.$transaction(async (tx) => {
+    const saved = await tx.user.update({
+      where: { id: userId },
+      data: { isSuspended: suspended, suspendedAt: suspended ? new Date() : null },
+      select: publicUserSelect,
+    });
+
+    await createAuditLogTx(tx, {
+      actorId: requesterId || userId,
+      action: AuditAction.USER_ACCOUNT_UPDATED,
+      entityType: 'User',
+      entityId: userId,
+      details: { suspended },
+    });
+
+    return saved;
   });
 
   return updated;
