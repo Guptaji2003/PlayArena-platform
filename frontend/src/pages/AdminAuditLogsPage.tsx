@@ -8,6 +8,20 @@ import { Pagination } from '../components/ui/Pagination';
 import { AuditEvent, Pagination as PaginationMeta } from '../types/models';
 import { formatDateTime } from '../utils/format';
 
+function toDayBoundaryIso(dateStr: string, boundary: 'start' | 'end'): string | undefined {
+  if (!dateStr) return undefined;
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
+    return undefined;
+  }
+  const [year, month, day] = parts;
+  const date =
+    boundary === 'start'
+      ? new Date(year, month - 1, day, 0, 0, 0, 0)
+      : new Date(year, month - 1, day, 23, 59, 59, 999);
+  return date.toISOString();
+}
+
 const AUDIT_ACTIONS = [
   'USER_REGISTERED',
   'USER_ACCOUNT_UPDATED',
@@ -58,8 +72,8 @@ export function AdminAuditLogsPage() {
         limit: 20,
         action: action || undefined,
         entityType: entityType || undefined,
-        dateFrom: dateFrom ? new Date(dateFrom).toISOString() : undefined,
-        dateTo: dateTo ? new Date(dateTo).toISOString() : undefined,
+        dateFrom: toDayBoundaryIso(dateFrom, 'start'),
+        dateTo: toDayBoundaryIso(dateTo, 'end'),
       });
       setEvents(data.events);
       setPagination(data.pagination);

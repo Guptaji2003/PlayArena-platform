@@ -175,6 +175,8 @@ export function AdminUsersPage() {
                         <td className="px-5 py-3 text-right">
                           {isSelf ? (
                             <span className="text-xs text-slate-400">Current Admin</span>
+                          ) : u.role === 'ADMIN' ? (
+                            <span className="text-xs text-slate-400">Protected Admin</span>
                           ) : (
                             <button
                               type="button"

@@ -11,7 +11,6 @@ import authRoutes from './routes/auth.routes';
 import invitationRoutes from './routes/invitation.routes';
 import matchRoutes from './routes/match.routes';
 import notificationRoutes from './routes/notification.routes';
-import { synchronizeTournamentStatuses } from './services/tournament-status.service';
 import organizerRoutes from './routes/organizer.routes';
 import registrationRoutes from './routes/registration.routes';
 import teamRoutes from './routes/team.routes';
@@ -36,7 +35,6 @@ export function createApp() {
   }
 
   app.get('/api/health', async (_req, res) => {
-    await synchronizeTournamentStatuses().catch(() => undefined);
     try {
       await prisma.$queryRaw`SELECT 1`;
       res.status(200).json({

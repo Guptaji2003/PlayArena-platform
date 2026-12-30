@@ -21,18 +21,6 @@ export async function createAuditLogTx(tx: Prisma.TransactionClient, input: Audi
   });
 }
 
-export async function createAuditLog(input: AuditInput): Promise<void> {
-  await prisma.auditEvent.create({
-    data: {
-      actorId: input.actorId,
-      action: input.action,
-      entityType: input.entityType,
-      entityId: input.entityId,
-      details: input.details ? (input.details as Prisma.JsonObject) : undefined,
-    },
-  });
-}
-
 export async function listAuditLogs(filters: {
   page: number;
   limit: number;
