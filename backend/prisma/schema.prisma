@@ -1,0 +1,390 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  PLAYER
+  ORGANIZER
+  ADMIN
+}
+
+enum TournamentStatus {
+  DRAFT
+  PUBLISHED
+  REGISTRATION_CLOSED
+  ONGOING
+  COMPLETED
+  CANCELLED
+}
+
+enum RegistrationType {
+  INDIVIDUAL
+  TEAM
+}
+
+enum RegistrationStatus {
+  PENDING
+  CONFIRMED
+  WAITLISTED
+  REJECTED
+  CANCELLED
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  EXPIRED
+  CANCELLED
+}
+
+enum FixtureStatus {
+  DRAFT
+  PUBLISHED
+}
+
+enum AuditAction {
+  USER_REGISTERED
+  USER_ACCOUNT_UPDATED
+  PASSWORD_CHANGED
+  TOURNAMENT_CREATED
+  TOURNAMENT_UPDATED
+  TOURNAMENT_PUBLISHED
+  TOURNAMENT_UNPUBLISHED
+  TOURNAMENT_CANCELLED
+  TEAM_CREATED
+  TEAM_UPDATED
+  TEAM_MEMBER_ADDED
+  TEAM_MEMBER_REMOVED
+  TEAM_CAPTAIN_CHANGED
+  TEAM_INVITATION_CREATED
+  TEAM_INVITATION_ACCEPTED
+  TEAM_INVITATION_REJECTED
+  REGISTRATION_CREATED
+  REGISTRATION_CANCELLED
+  REGISTRATION_APPROVED
+  REGISTRATION_REJECTED
+  FIXTURE_GENERATED
+  FIXTURE_PUBLISHED
+  MATCH_RESULT_UPDATED
+  MATCH_COMPLETED
+  MATCH_STATUS_UPDATED
+  MATCH_RESCHEDULED
+  LEADERBOARD_RECALCULATED
+}
+
+enum NotificationType {
+  REGISTRATION_CONFIRMED
+  REGISTRATION_CANCELLED
+  REGISTRATION_STATUS_UPDATED
+  TEAM_INVITATION_NEW
+  TEAM_INVITATION_ACCEPTED
+  TEAM_INVITATION_REJECTED
+  TEAM_INVITATION_EXPIRED
+  MATCH_SCHEDULED
+  MATCH_RESCHEDULED
+  MATCH_POSTPONED
+  MATCH_CANCELLED
+  MATCH_COMPLETED
+  MATCH_RESULT_UPDATED
+  WINNER_ANNOUNCED
+  TOURNAMENT_COMPLETED
+  TOURNAMENT_CANCELLED
+  TOURNAMENT_UPDATED
+}
+
+enum MatchStatus {
+  SCHEDULED
+  LIVE
+  COMPLETED
+  POSTPONED
+  CANCELLED
+  BYE
+}
+
+model User {
+  id        String   @id @default(uuid())
+  name      String
+  email     String   @unique
+  password  String
+  role      Role     @default(PLAYER)
+  isSuspended Boolean @default(false) @map("is_suspended")
+  suspendedAt DateTime? @map("suspended_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizedTournaments Tournament[]     @relation("OrganizedTournaments")
+  captainedTeams       Team[]           @relation("CaptainedTeams")
+  teamMemberships      TeamMember[]     @relation("PlayerMemberships")
+  registrations        Registration[]   @relation("PlayerRegistrations")
+  sentInvitations      TeamInvitation[] @relation("SentTeamInvitations")
+  receivedInvitations  TeamInvitation[] @relation("ReceivedTeamInvitations")
+  generatedFixtures    Fixture[]        @relation("GeneratedFixtures")
+  notifications        Notification[]
+  auditEvents          AuditEvent[] @relation("AuditActor")
+
+  @@map("users")
+}
+
+model Tournament {
+  id                    String           @id @default(uuid())
+  name                  String
+  description           String
+  sport                 String
+  format                String
+  registrationType      RegistrationType @map("registration_type")
+  maxParticipants       Int              @map("max_participants")
+  minTeamSize           Int?             @map("min_team_size")
+  maxTeamSize           Int?             @map("max_team_size")
+  registrationStartDate DateTime         @map("registration_start_date")
+  registrationEndDate   DateTime         @map("registration_end_date")
+  startDate             DateTime         @map("start_date")
+  endDate               DateTime         @map("end_date")
+  venue                 String
+  leaderboardWinPoints  Int          @default(3) @map("leaderboard_win_points")
+  leaderboardDrawPoints Int          @default(1) @map("leaderboard_draw_points")
+  leaderboardLossPoints Int          @default(0) @map("leaderboard_loss_points")
+  groupCount            Int?         @map("group_count")
+  qualifiersPerGroup    Int?         @map("qualifiers_per_group")
+  status                TournamentStatus @default(DRAFT)
+  organizerId           String           @map("organizer_id")
+  createdAt             DateTime         @default(now()) @map("created_at")
+  updatedAt             DateTime         @updatedAt @map("updated_at")
+
+  organizer     User           @relation("OrganizedTournaments", fields: [organizerId], references: [id], onDelete: Restrict)
+  registrations Registration[]
+  fixtures      Fixture[]
+  rounds        FixtureRound[]
+  matches       Match[]
+
+  @@index([organizerId])
+  @@index([status])
+  @@index([sport])
+  @@index([startDate])
+  @@index([venue])
+  @@map("tournaments")
+}
+
+model Team {
+  id          String   @id @default(uuid())
+  name        String
+  description String?
+  maxSize     Int      @default(15) @map("max_size")
+  captainId   String   @map("captain_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  captain       User             @relation("CaptainedTeams", fields: [captainId], references: [id], onDelete: Restrict)
+  members       TeamMember[]
+  registrations Registration[]
+  invitations   TeamInvitation[]
+
+  @@index([captainId])
+  @@index([name])
+  @@map("teams")
+}
+
+model TeamInvitation {
+  id              String           @id @default(uuid())
+  teamId          String           @map("team_id")
+  invitedById     String           @map("invited_by_id")
+  invitedPlayerId String           @map("invited_player_id")
+  token           String           @unique
+  status          InvitationStatus @default(PENDING)
+  expiresAt       DateTime         @map("expires_at")
+  respondedAt     DateTime?        @map("responded_at")
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  team          Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  invitedBy     User @relation("SentTeamInvitations", fields: [invitedById], references: [id], onDelete: Cascade)
+  invitedPlayer User @relation("ReceivedTeamInvitations", fields: [invitedPlayerId], references: [id], onDelete: Cascade)
+
+  @@index([teamId, status])
+  @@index([invitedPlayerId, status])
+  @@index([expiresAt])
+  @@map("team_invitations")
+}
+
+model TeamMember {
+  id        String   @id @default(uuid())
+  teamId    String   @map("team_id")
+  playerId  String   @map("player_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  team   Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  player User @relation("PlayerMemberships", fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, playerId])
+  @@index([playerId])
+  @@map("team_members")
+}
+
+model Registration {
+  id               String             @id @default(uuid())
+  tournamentId     String             @map("tournament_id")
+  playerId         String?            @map("player_id")
+  teamId           String?            @map("team_id")
+  registrationType RegistrationType   @map("registration_type")
+  status           RegistrationStatus @default(CONFIRMED)
+  idempotencyKey   String?            @unique @map("idempotency_key")
+  createdAt        DateTime           @default(now()) @map("created_at")
+  updatedAt        DateTime           @updatedAt @map("updated_at")
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Restrict)
+  player     User?      @relation("PlayerRegistrations", fields: [playerId], references: [id], onDelete: Restrict)
+  team       Team?      @relation(fields: [teamId], references: [id], onDelete: Restrict)
+
+  participantAMatches Match[] @relation("ParticipantAMatches")
+  participantBMatches Match[] @relation("ParticipantBMatches")
+  wonMatches          Match[] @relation("MatchWinner")
+
+  @@index([tournamentId, status])
+  @@index([playerId])
+  @@index([teamId])
+  @@map("registrations")
+}
+
+model Fixture {
+  id                 String        @id @default(uuid())
+  tournamentId       String        @map("tournament_id")
+  format             String
+  groupCount         Int?          @map("group_count")
+  qualifiersPerGroup Int?          @map("qualifiers_per_group")
+  status             FixtureStatus @default(DRAFT)
+  totalRounds        Int           @default(1) @map("total_rounds")
+  participantCount   Int           @default(2) @map("participant_count")
+  generatedById      String        @map("generated_by_id")
+  publishedAt        DateTime?     @map("published_at")
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+
+  tournament  Tournament     @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  generatedBy User           @relation("GeneratedFixtures", fields: [generatedById], references: [id], onDelete: Restrict)
+  rounds      FixtureRound[]
+  matches     Match[]
+
+  @@unique([tournamentId])
+  @@index([status])
+  @@map("fixtures")
+}
+
+model FixtureRound {
+  id           String   @id @default(uuid())
+  fixtureId    String   @map("fixture_id")
+  tournamentId String   @map("tournament_id")
+  roundNumber  Int      @map("round_number")
+  name         String
+  bracketType  String   @default("MAIN") @map("bracket_type")
+  groupName    String?  @map("group_name")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  fixture    Fixture    @relation(fields: [fixtureId], references: [id], onDelete: Cascade)
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  matches    Match[]
+
+  @@unique([fixtureId, roundNumber])
+  @@index([fixtureId, bracketType])
+  @@index([tournamentId, roundNumber])
+  @@map("rounds")
+}
+
+model Match {
+  id                    String      @id @default(uuid())
+  fixtureId             String      @map("fixture_id")
+  roundId               String      @map("round_id")
+  tournamentId          String      @map("tournament_id")
+  roundNumber           Int         @map("round_number")
+  matchNumber           Int         @map("match_number")
+  participantAId        String?     @map("participant_a_registration_id")
+  participantBId        String?     @map("participant_b_registration_id")
+  participantAName      String?     @map("participant_a_name")
+  participantBName      String?     @map("participant_b_name")
+  scheduledDate         DateTime?   @map("scheduled_date")
+  startTime             String?     @map("start_time")
+  scheduledAt           DateTime?   @map("scheduled_at")
+  venue                 String?
+  status                MatchStatus @default(SCHEDULED)
+  participantAScore     Int?        @map("participant_a_score")
+  participantBScore     Int?        @map("participant_b_score")
+  isDraw                Boolean     @default(false) @map("is_draw")
+  resultRecordedAt      DateTime?   @map("result_recorded_at")
+  isBye                 Boolean     @default(false) @map("is_bye")
+  bracketType           String      @default("MAIN") @map("bracket_type")
+  groupName             String?     @map("group_name")
+  participantLosses     Int         @default(0) @map("participant_losses")
+  loserNextMatchId      String?     @map("loser_next_match_id")
+  loserNextMatchSlot    String?     @map("loser_next_match_slot")
+  winnerRegistrationId  String?     @map("winner_registration_id")
+  nextMatchId           String?     @map("next_match_id")
+  nextMatchSlot         String?     @map("next_match_slot")
+  createdAt             DateTime    @default(now()) @map("created_at")
+  updatedAt             DateTime    @updatedAt @map("updated_at")
+
+  fixture                Fixture       @relation(fields: [fixtureId], references: [id], onDelete: Cascade)
+  round                  FixtureRound  @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  tournament             Tournament    @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  participantA           Registration? @relation("ParticipantAMatches", fields: [participantAId], references: [id], onDelete: Restrict)
+  participantB           Registration? @relation("ParticipantBMatches", fields: [participantBId], references: [id], onDelete: Restrict)
+  winnerRegistration     Registration? @relation("MatchWinner", fields: [winnerRegistrationId], references: [id], onDelete: Restrict)
+  nextMatch              Match?        @relation("MatchProgression", fields: [nextMatchId], references: [id], onDelete: SetNull)
+  previousMatches        Match[]       @relation("MatchProgression")
+  loserNextMatch         Match?        @relation("LoserProgression", fields: [loserNextMatchId], references: [id], onDelete: SetNull)
+  previousLoserMatches   Match[]       @relation("LoserProgression")
+
+  @@unique([fixtureId, roundNumber, matchNumber])
+  @@index([tournamentId, roundNumber])
+  @@index([fixtureId, bracketType])
+  @@index([groupName])
+  @@index([participantAId])
+  @@index([participantBId])
+  @@index([scheduledAt])
+  @@index([venue, scheduledAt])
+  @@map("matches")
+}
+
+model AuditEvent {
+  id        String      @id @default(uuid())
+  actorId   String      @map("actor_id")
+  action    AuditAction
+  entityType String     @map("entity_type")
+  entityId  String      @map("entity_id")
+  details   Json?
+  createdAt DateTime    @default(now()) @map("created_at")
+
+  actor User @relation("AuditActor", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+  @@index([entityType, entityId])
+  @@map("audit_events")
+}
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String           @map("user_id")
+  type      NotificationType
+  title     String
+  message   String
+  relatedEntityId String?    @map("related_entity_id")
+  dedupeKey String?          @unique @map("dedupe_key")
+  isRead    Boolean          @default(false) @map("is_read")
+  deliveryStatus String       @default("PENDING") @map("delivery_status")
+  deliveryAttemptCount Int    @default(0) @map("delivery_attempt_count")
+  deliveryError String?       @map("delivery_error")
+  readAt    DateTime?        @map("read_at")
+  createdAt DateTime         @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead])
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
