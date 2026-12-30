@@ -94,7 +94,26 @@ export async function registerForTournament(
         where: { idempotencyKey },
         include: registrationInclude,
       });
-      if (existing) return existing;
+      if (existing) {
+        const isSameTournament = existing.tournamentId === tournamentId;
+        const isSameOwner =
+          existing.registrationType === RegistrationType.INDIVIDUAL
+            ? existing.playerId === playerId && !input.teamId
+            : existing.team?.captainId === playerId &&
+              (!input.teamId || existing.teamId === input.teamId);
+        const isSameType =
+          input.registrationType === undefined ||
+          input.registrationType === existing.registrationType;
+
+        if (!isSameTournament || !isSameOwner || !isSameType) {
+          throw new AppError(
+            409,
+            'Idempotency-Key has already been used for a different registration.',
+            'IDEMPOTENCY_KEY_CONFLICT'
+          );
+        }
+        return existing;
+      }
     }
 
     const tournament = await tx.tournament.findUnique({
@@ -223,6 +242,9 @@ export async function registerForTournament(
         'TEAM_ID_REQUIRED'
       );
     }
+
+    // Lock team row to serialize roster/captaincy updates and duplicate checks
+    await tx.$queryRaw`SELECT id FROM "teams" WHERE id = ${input.teamId} FOR UPDATE`;
 
     const team = await tx.team.findUnique({
       where: { id: input.teamId },
@@ -548,24 +570,52 @@ async function promoteNextWaitlisted(tx: Prisma.TransactionClient, tournamentId:
   }
 }
 
+async function lockTournamentAndReloadRegistration(
+  tx: Prisma.TransactionClient,
+  registrationId: string,
+  tournamentId: string
+) {
+  await tx.$queryRaw`SELECT id FROM "tournaments" WHERE id = ${tournamentId} FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM "registrations" WHERE id = ${registrationId} FOR UPDATE`;
+
+  const registration = await tx.registration.findUnique({
+    where: { id: registrationId },
+    include: { tournament: true, team: true, player: true },
+  });
+  if (!registration) {
+    throw new AppError(404, 'Registration not found.', 'REGISTRATION_NOT_FOUND');
+  }
+  return registration;
+}
+
 export async function approveRegistration(
   registrationId: string,
   requester: { id: string; role: Role }
 ) {
   return prisma.$transaction(async (tx) => {
-    const registration = await tx.registration.findUnique({
+    const precheck = await tx.registration.findUnique({
       where: { id: registrationId },
-      include: { tournament: true, team: true, player: true },
+      select: { id: true, tournamentId: true, tournament: { select: { organizerId: true } } },
     });
-    if (!registration) throw new AppError(404, 'Registration not found.', 'REGISTRATION_NOT_FOUND');
-    if (requester.role !== Role.ADMIN && registration.tournament.organizerId !== requester.id) {
+    if (!precheck) throw new AppError(404, 'Registration not found.', 'REGISTRATION_NOT_FOUND');
+    if (requester.role !== Role.ADMIN && precheck.tournament.organizerId !== requester.id) {
       throw new AppError(403, 'Only the tournament organizer or an administrator can approve registrations.', 'FORBIDDEN');
     }
 
-    await tx.$queryRaw`SELECT id FROM "tournaments" WHERE id = ${registration.tournamentId} FOR UPDATE`;
+    const registration = await lockTournamentAndReloadRegistration(
+      tx,
+      registrationId,
+      precheck.tournamentId
+    );
 
-    if (registration.status !== RegistrationStatus.PENDING && registration.status !== RegistrationStatus.WAITLISTED) {
-      throw new AppError(409, `Cannot approve registration with status ${registration.status}.`, 'INVALID_REGISTRATION_STATUS');
+    if (registration.status !== RegistrationStatus.PENDING) {
+      throw new AppError(
+        409,
+        registration.status === RegistrationStatus.WAITLISTED
+          ? 'Waitlisted registrations are promoted automatically in FIFO order.'
+          : `Cannot approve registration with status ${registration.status}.`,
+        'INVALID_REGISTRATION_STATUS'
+      );
     }
 
     const confirmedCount = await tx.registration.count({
@@ -608,16 +658,20 @@ export async function rejectRegistration(
   requester: { id: string; role: Role }
 ) {
   return prisma.$transaction(async (tx) => {
-    const registration = await tx.registration.findUnique({
+    const precheck = await tx.registration.findUnique({
       where: { id: registrationId },
-      include: { tournament: true, team: true, player: true },
+      select: { id: true, tournamentId: true, tournament: { select: { organizerId: true } } },
     });
-    if (!registration) throw new AppError(404, 'Registration not found.', 'REGISTRATION_NOT_FOUND');
-    if (requester.role !== Role.ADMIN && registration.tournament.organizerId !== requester.id) {
+    if (!precheck) throw new AppError(404, 'Registration not found.', 'REGISTRATION_NOT_FOUND');
+    if (requester.role !== Role.ADMIN && precheck.tournament.organizerId !== requester.id) {
       throw new AppError(403, 'Only the tournament organizer or an administrator can reject registrations.', 'FORBIDDEN');
     }
 
-    await tx.$queryRaw`SELECT id FROM "tournaments" WHERE id = ${registration.tournamentId} FOR UPDATE`;
+    const registration = await lockTournamentAndReloadRegistration(
+      tx,
+      registrationId,
+      precheck.tournamentId
+    );
 
     if (registration.status !== RegistrationStatus.PENDING && registration.status !== RegistrationStatus.WAITLISTED) {
       throw new AppError(409, `Cannot reject registration with status ${registration.status}.`, 'INVALID_REGISTRATION_STATUS');
@@ -657,7 +711,7 @@ export async function cancelRegistration(
   tournamentId?: string
 ) {
   return prisma.$transaction(async (tx) => {
-    const existing = await tx.registration.findUnique({
+    const precheck = await tx.registration.findUnique({
       where: { id: registrationId },
       include: {
         tournament: {
@@ -669,31 +723,35 @@ export async function cancelRegistration(
       },
     });
 
-    if (!existing) {
+    if (!precheck) {
       throw new AppError(404, 'Registration not found.', 'REGISTRATION_NOT_FOUND');
     }
 
-    if (tournamentId && existing.tournamentId !== tournamentId) {
+    if (tournamentId && precheck.tournamentId !== tournamentId) {
       throw new AppError(404, 'Registration not found in this tournament.', 'REGISTRATION_NOT_FOUND');
     }
 
     const isOwner =
-      existing.registrationType === RegistrationType.INDIVIDUAL
-        ? existing.playerId === requester.id
-        : existing.team?.captainId === requester.id;
+      precheck.registrationType === RegistrationType.INDIVIDUAL
+        ? precheck.playerId === requester.id
+        : precheck.team?.captainId === requester.id;
 
-    const isOrganizer = existing.tournament.organizerId === requester.id;
+    const isOrganizer = precheck.tournament.organizerId === requester.id;
     if (requester.role !== Role.ADMIN && !isOwner && !isOrganizer) {
       throw new AppError(
         403,
-        existing.registrationType === RegistrationType.TEAM
+        precheck.registrationType === RegistrationType.TEAM
           ? 'Only the team captain can cancel a team registration.'
           : 'You do not have permission to cancel this registration.',
         'FORBIDDEN'
       );
     }
 
-    await tx.$queryRaw`SELECT id FROM "tournaments" WHERE id = ${existing.tournamentId} FOR UPDATE`;
+    const existing = await lockTournamentAndReloadRegistration(
+      tx,
+      registrationId,
+      precheck.tournamentId
+    );
 
     if (
       existing.status === RegistrationStatus.CANCELLED ||
@@ -740,7 +798,7 @@ export async function cancelRegistration(
         dedupeKey: `registration-cancelled:${registrationId}`,
       });
     }
-    if (existing.status === RegistrationStatus.CONFIRMED || existing.status === RegistrationStatus.PENDING) {
+    if (existing.status === RegistrationStatus.CONFIRMED) {
       await promoteNextWaitlisted(tx, existing.tournamentId);
     }
     return cancelled;
