@@ -36,7 +36,7 @@ export const listTournamentMatchesHandler = asyncHandler(async (req: Request, re
 
 export const getMatchHandler = asyncHandler(async (req: Request, res: Response) => {
   const matchId = parseWithSchema(uuidParamSchema, req.params.matchId, 'Invalid match ID');
-  const match = await getMatch(matchId);
+  const match = await getMatch(matchId, req.user);
   res.status(200).json({ success: true, data: { match } });
 });
 

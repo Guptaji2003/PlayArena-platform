@@ -4,6 +4,7 @@ import { MatchStatus } from '@prisma/client';
 import { getFixtureGenerator, normalizeFixtureFormat } from '../services/fixture-strategies';
 import { getPointsStrategy } from '../services/points-strategy';
 import { calculateParticipantStats, MatchResultRow } from '../services/analytics.service';
+import { buildSeededBracketMatchups, isEliminationStageMatch } from '../services/match.service';
 
 test('match status enum includes all phase 3 lifecycle states', () => {
   assert.ok(MatchStatus.SCHEDULED);
@@ -94,4 +95,43 @@ test('leaderboard score values stay non-negative by validation contract', () => 
   const scores = [-1, 0, 3];
   assert.equal(scores.filter((score) => score < 0).length, 1);
   assert.equal(scores.filter((score) => !Number.isInteger(score)).length, 0);
+});
+
+test('isEliminationStageMatch distinguishes elimination formats from group-stage ties', () => {
+  assert.equal(isEliminationStageMatch('KNOCKOUT', null), true);
+  assert.equal(isEliminationStageMatch('DOUBLE_ELIMINATION', null), true);
+  assert.equal(isEliminationStageMatch('GROUP_KNOCKOUT', null), true);
+  assert.equal(isEliminationStageMatch('GROUP_KNOCKOUT', 'Group A'), false);
+  assert.equal(isEliminationStageMatch('ROUND_ROBIN', null), false);
+});
+
+test('buildSeededBracketMatchups seeds power-of-two brackets with unique slots and byes', () => {
+  const threeQualifiers = [
+    { id: 'q1', name: 'Q1' },
+    { id: 'q2', name: 'Q2' },
+    { id: 'q3', name: 'Q3' },
+  ];
+  const threeBracket = buildSeededBracketMatchups(threeQualifiers, 2);
+  assert.equal(threeBracket.length, 2);
+  assert.equal(threeBracket[0].isBye, true);
+  assert.equal(threeBracket[0].winnerRegistrationId, 'q1');
+  assert.equal(threeBracket[1].isBye, false);
+  assert.equal(threeBracket[1].participantAId, 'q2');
+  assert.equal(threeBracket[1].participantBId, 'q3');
+
+  const assignedIds = threeBracket.flatMap((m) =>
+    [m.participantAId, m.participantBId].filter((id): id is string => id !== null)
+  );
+  assert.equal(new Set(assignedIds).size, 3);
+  assert.equal(assignedIds.length, 3);
+
+  const fiveQualifiers = Array.from({ length: 5 }, (_, i) => ({ id: `q${i + 1}`, name: `Q${i + 1}` }));
+  const fiveBracket = buildSeededBracketMatchups(fiveQualifiers, 4);
+  assert.equal(fiveBracket.filter((m) => m.isBye).length, 3);
+  assert.equal(fiveBracket.filter((m) => !m.isBye).length, 1);
+  const fiveIds = fiveBracket.flatMap((m) =>
+    [m.participantAId, m.participantBId].filter((id): id is string => id !== null)
+  );
+  assert.equal(new Set(fiveIds).size, 5);
+  assert.equal(fiveIds.length, 5);
 });

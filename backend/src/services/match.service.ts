@@ -49,18 +49,101 @@ const matchInclude = {
   fixture: { include: { tournament: true } },
   participantA: {
     include: {
-      player: { select: { id: true, name: true, email: true } },
+      player: { select: { id: true, name: true } },
       team: { select: { id: true, name: true } },
     },
   },
   participantB: {
     include: {
-      player: { select: { id: true, name: true, email: true } },
+      player: { select: { id: true, name: true } },
       team: { select: { id: true, name: true } },
     },
   },
   winnerRegistration: true,
 } as const;
+
+export interface SeededBracketSlot {
+  id: string;
+  name: string;
+}
+
+export interface SeededBracketMatchup {
+  participantAId: string | null;
+  participantAName: string | null;
+  participantBId: string | null;
+  participantBName: string | null;
+  isBye: boolean;
+  winnerRegistrationId: string | null;
+}
+
+function buildBracketSeedIndices(bracketSize: number): number[] {
+  let order = [0, 1];
+  while (order.length < bracketSize) {
+    const nextSize = order.length * 2;
+    const nextOrder: number[] = [];
+    for (const seed of order) {
+      nextOrder.push(seed, nextSize - 1 - seed);
+    }
+    order = nextOrder;
+  }
+  return order;
+}
+
+export function buildSeededBracketMatchups(
+  qualified: SeededBracketSlot[],
+  matchCount: number
+): SeededBracketMatchup[] {
+  if (matchCount <= 0) return [];
+  const bracketSize = matchCount * 2;
+  const seedOrder = buildBracketSeedIndices(bracketSize);
+  const matchups: SeededBracketMatchup[] = [];
+
+  for (let index = 0; index < matchCount; index += 1) {
+    const seedA = seedOrder[index * 2];
+    const seedB = seedOrder[index * 2 + 1];
+    const a = seedA < qualified.length ? qualified[seedA] : null;
+    const b = seedB < qualified.length ? qualified[seedB] : null;
+    const isBye = (a !== null && b === null) || (a === null && b !== null);
+    const byeWinner = isBye ? (a ?? b) : null;
+
+    matchups.push({
+      participantAId: a?.id ?? null,
+      participantAName: a?.name ?? null,
+      participantBId: b?.id ?? null,
+      participantBName: b?.name ?? null,
+      isBye,
+      winnerRegistrationId: byeWinner?.id ?? null,
+    });
+  }
+
+  return matchups;
+}
+
+export function isEliminationStageMatch(
+  format: 'ROUND_ROBIN' | 'KNOCKOUT' | 'DOUBLE_ELIMINATION' | 'GROUP_KNOCKOUT',
+  groupName: string | null
+): boolean {
+  if (format === 'KNOCKOUT' || format === 'DOUBLE_ELIMINATION') return true;
+  if (format === 'GROUP_KNOCKOUT') return !groupName;
+  return false;
+}
+
+function isMatchPlayedOrActive(match: {
+  status: MatchStatus;
+  participantAScore: number | null;
+  participantBScore: number | null;
+  winnerRegistrationId: string | null;
+  resultRecordedAt: Date | null;
+}): boolean {
+  return (
+    match.status === MatchStatus.COMPLETED ||
+    match.status === MatchStatus.LIVE ||
+    match.participantAScore !== null ||
+    match.participantBScore !== null ||
+    match.winnerRegistrationId !== null ||
+    match.resultRecordedAt !== null
+  );
+}
 
 function participantName(match: { participantAName: string | null; participantBName: string | null }, participantId: string, side: 'A' | 'B') {
   return side === 'A' ? match.participantAName : match.participantBName;
@@ -99,9 +182,19 @@ export async function listTournamentMatches(tournamentId: string, requester?: { 
   return fixture;
 }
 
-export async function getMatch(matchId: string) {
+export async function getMatch(matchId: string, requester?: { id: string; role: Role }) {
   const match = await prisma.match.findUnique({ where: { id: matchId }, include: matchInclude });
   if (!match) throw new AppError(404, 'Match not found.', 'MATCH_NOT_FOUND');
+
+  const isOwnerOrAdmin =
+    requester?.role === Role.ADMIN || requester?.id === match.fixture.tournament.organizerId;
+  if (match.fixture.tournament.status === TournamentStatus.DRAFT && !isOwnerOrAdmin) {
+    throw new AppError(403, 'Match is not available for this tournament.', 'FORBIDDEN');
+  }
+  if (match.fixture.status === 'DRAFT' && !isOwnerOrAdmin) {
+    throw new AppError(403, 'Matches for this tournament have not been published yet.', 'FORBIDDEN');
+  }
+
   return match;
 }
 
@@ -130,13 +223,17 @@ export async function updateMatchResult(matchId: string, requester: { id: string
     }
 
     const format = normalizeFormat(match.fixture.format);
+    const isEliminationMatch = isEliminationStageMatch(format, match.round.groupName);
     const scoresEqual = input.participantAScore === input.participantBScore;
     let winnerId: string | null = null;
 
     if (scoresEqual) {
-      if (format === 'KNOCKOUT') {
+      if (isEliminationMatch) {
+        if (input.isDraw === true) {
+          throw new AppError(400, 'Elimination matches cannot end in a draw.', 'INVALID_DRAW');
+        }
         if (!input.tieBreakerWinnerId) {
-          throw new AppError(400, 'A tie-break winner is required for knockout matches.', 'TIE_BREAK_REQUIRED');
+          throw new AppError(400, 'A tie-break winner is required for elimination matches.', 'TIE_BREAK_REQUIRED');
         }
         if (![match.participantAId, match.participantBId].includes(input.tieBreakerWinnerId)) {
           throw new AppError(400, 'Tie-break winner must be one of the match participants.', 'INVALID_WINNER');
@@ -153,14 +250,59 @@ export async function updateMatchResult(matchId: string, requester: { id: string
         : match.participantBId;
     }
 
-    if (match.status === MatchStatus.COMPLETED && !input.overrideCompleted) {
+    const isDrawResult = !isEliminationMatch && scoresEqual;
+
+    if (match.status === MatchStatus.COMPLETED) {
       const unchanged = match.participantAScore === input.participantAScore &&
         match.participantBScore === input.participantBScore &&
+        match.isDraw === isDrawResult &&
         match.winnerRegistrationId === winnerId;
-      if (unchanged) {
-        return tx.match.findUnique({ where: { id: matchId }, include: matchInclude });
+      if (!input.overrideCompleted) {
+        if (unchanged) {
+          return tx.match.findUnique({ where: { id: matchId }, include: matchInclude });
+        }
+        throw new AppError(409, 'Completed matches require explicit organizer override.', 'COMPLETED_MATCH_MODIFICATION');
       }
-      throw new AppError(409, 'Completed matches require explicit organizer override.', 'COMPLETED_MATCH_MODIFICATION');
+
+      if (match.nextMatchId) {
+        await tx.$queryRaw`SELECT id FROM "matches" WHERE id = ${match.nextMatchId} FOR UPDATE`;
+        const nextMatch = await tx.match.findUnique({ where: { id: match.nextMatchId } });
+        if (nextMatch && isMatchPlayedOrActive(nextMatch)) {
+          throw new AppError(
+            409,
+            'Cannot override a completed match after the next bracket match has already started or been completed.',
+            'DOWNSTREAM_MATCH_PLAYED'
+          );
+        }
+      }
+
+      if (match.loserNextMatchId) {
+        await tx.$queryRaw`SELECT id FROM "matches" WHERE id = ${match.loserNextMatchId} FOR UPDATE`;
+        const loserNextMatch = await tx.match.findUnique({ where: { id: match.loserNextMatchId } });
+        if (loserNextMatch && isMatchPlayedOrActive(loserNextMatch)) {
+          throw new AppError(
+            409,
+            'Cannot override a completed match after the downstream losers bracket match has already started or been completed.',
+            'DOWNSTREAM_MATCH_PLAYED'
+          );
+        }
+      }
+
+      if (format === 'GROUP_KNOCKOUT' && match.round.groupName) {
+        const knockoutMatches = await tx.match.findMany({
+          where: {
+            fixtureId: match.fixtureId,
+            round: { bracketType: 'WINNERS' },
+          },
+        });
+        if (knockoutMatches.some((km) => !km.isBye && isMatchPlayedOrActive(km))) {
+          throw new AppError(
+            409,
+            'Cannot override a group-stage match after knockout bracket matches have started or been completed.',
+            'DOWNSTREAM_MATCH_PLAYED'
+          );
+        }
+      }
     }
 
     const complete = input.complete !== false;
@@ -171,7 +313,7 @@ export async function updateMatchResult(matchId: string, requester: { id: string
       data: {
         participantAScore: input.participantAScore,
         participantBScore: input.participantBScore,
-        isDraw: format === 'ROUND_ROBIN' && scoresEqual,
+        isDraw: isDrawResult,
         winnerRegistrationId: winnerId,
         status,
         resultRecordedAt: complete ? new Date() : null,
@@ -199,13 +341,22 @@ export async function updateMatchResult(matchId: string, requester: { id: string
       }
     }
 
-    if (complete && (format === 'KNOCKOUT' || format === 'DOUBLE_ELIMINATION' || format === 'GROUP_KNOCKOUT') && winnerId && match.nextMatchId) {
-      await tx.match.update({
-        where: { id: match.nextMatchId },
-        data: match.nextMatchSlot === 'A' || match.nextMatchSlot === '1'
-          ? { participantAId: winnerId, participantAName: winnerId === match.participantAId ? match.participantAName : match.participantBName }
-          : { participantBId: winnerId, participantBName: winnerId === match.participantAId ? match.participantAName : match.participantBName },
-      });
+    if ((format === 'KNOCKOUT' || format === 'DOUBLE_ELIMINATION' || format === 'GROUP_KNOCKOUT') && match.nextMatchId) {
+      if (complete && winnerId) {
+        await tx.match.update({
+          where: { id: match.nextMatchId },
+          data: match.nextMatchSlot === 'A' || match.nextMatchSlot === '1'
+            ? { participantAId: winnerId, participantAName: winnerId === match.participantAId ? match.participantAName : match.participantBName }
+            : { participantBId: winnerId, participantBName: winnerId === match.participantAId ? match.participantAName : match.participantBName },
+        });
+      } else if (!complete) {
+        await tx.match.update({
+          where: { id: match.nextMatchId },
+          data: match.nextMatchSlot === 'A' || match.nextMatchSlot === '1'
+            ? { participantAId: null, participantAName: null }
+            : { participantBId: null, participantBName: null },
+        });
+      }
     }
 
     if (complete && format === 'GROUP_KNOCKOUT') {
@@ -261,42 +412,96 @@ export async function updateMatchResult(matchId: string, requester: { id: string
             }
           }
 
-          const qualified: Array<{ id: string; name: string }> = [];
+          const rankedGroups: Array<Array<{ id: string; name: string; points: number; difference: number; for: number }>> = [];
           for (const groupName of [...standings.keys()].sort()) {
             const ranked = standings.get(groupName)!;
             ranked.sort((a, b) => b.points - a.points || b.difference - a.difference || b.for - a.for || a.name.localeCompare(b.name));
-            qualified.push(...ranked.slice(0, fixture.qualifiersPerGroup).map((entry) => ({ id: entry.id, name: entry.name })));
+            rankedGroups.push(ranked.slice(0, fixture.qualifiersPerGroup));
           }
 
-          const knockoutRound = fixture.rounds.find((round) => round.bracketType === 'WINNERS');
+          const qualified: SeededBracketSlot[] = [];
+          for (let tier = 0; tier < fixture.qualifiersPerGroup; tier += 1) {
+            const tierEntries = rankedGroups
+              .map((group) => group[tier])
+              .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+            if (tier > 0) {
+              tierEntries.reverse();
+            }
+            qualified.push(...tierEntries.map((entry) => ({ id: entry.id, name: entry.name })));
+          }
+
+          const knockoutRounds = fixture.rounds
+            .filter((round) => round.bracketType === 'WINNERS')
+            .sort((a, b) => a.roundNumber - b.roundNumber);
+          const knockoutRound = knockoutRounds[0];
           if (knockoutRound) {
+            for (const round of knockoutRounds.slice(1)) {
+              for (const laterMatch of round.matches) {
+                await tx.match.update({
+                  where: { id: laterMatch.id },
+                  data: {
+                    participantAId: null,
+                    participantAName: 'TBD',
+                    participantBId: null,
+                    participantBName: 'TBD',
+                  },
+                });
+              }
+            }
+
             const matches = [...knockoutRound.matches].sort((a, b) => a.matchNumber - b.matchNumber);
+            const matchups = buildSeededBracketMatchups(qualified, matches.length);
             for (let index = 0; index < matches.length; index += 1) {
-              const a = qualified[index];
-              const b = qualified[qualified.length - 1 - index];
+              const koMatch = matches[index];
+              const matchup = matchups[index];
               await tx.match.update({
-                where: { id: matches[index].id },
+                where: { id: koMatch.id },
                 data: {
-                  participantAId: a?.id || null,
-                  participantAName: a?.name || null,
-                  participantBId: b?.id || null,
-                  participantBName: b?.name || null,
+                  participantAId: matchup.participantAId,
+                  participantAName: matchup.participantAName,
+                  participantBId: matchup.participantBId,
+                  participantBName: matchup.participantBName,
+                  isBye: matchup.isBye,
+                  status: matchup.isBye ? MatchStatus.COMPLETED : MatchStatus.SCHEDULED,
+                  winnerRegistrationId: matchup.winnerRegistrationId,
+                  resultRecordedAt: matchup.isBye ? new Date() : null,
                 },
               });
+
+              if (matchup.isBye && matchup.winnerRegistrationId && koMatch.nextMatchId) {
+                const winnerName = matchup.winnerRegistrationId === matchup.participantAId
+                  ? matchup.participantAName
+                  : matchup.participantBName;
+                await tx.match.update({
+                  where: { id: koMatch.nextMatchId },
+                  data: koMatch.nextMatchSlot === 'A' || koMatch.nextMatchSlot === '1'
+                    ? { participantAId: matchup.winnerRegistrationId, participantAName: winnerName }
+                    : { participantBId: matchup.winnerRegistrationId, participantBName: winnerName },
+                });
+              }
             }
           }
         }
       }
     }
 
-    if (complete && format === 'DOUBLE_ELIMINATION' && winnerId && match.loserNextMatchId) {
-      const loserId = winnerId === match.participantAId ? match.participantBId : match.participantAId;
-      if (loserId) {
+    if (format === 'DOUBLE_ELIMINATION' && match.loserNextMatchId) {
+      if (complete && winnerId) {
+        const loserId = winnerId === match.participantAId ? match.participantBId : match.participantAId;
+        if (loserId) {
+          await tx.match.update({
+            where: { id: match.loserNextMatchId },
+            data: match.loserNextMatchSlot === 'A' || match.loserNextMatchSlot === '1'
+              ? { participantAId: loserId, participantAName: loserId === match.participantAId ? match.participantAName : match.participantBName }
+              : { participantBId: loserId, participantBName: loserId === match.participantAId ? match.participantAName : match.participantBName },
+          });
+        }
+      } else if (!complete) {
         await tx.match.update({
           where: { id: match.loserNextMatchId },
           data: match.loserNextMatchSlot === 'A' || match.loserNextMatchSlot === '1'
-            ? { participantAId: loserId, participantAName: loserId === match.participantAId ? match.participantAName : match.participantBName }
-            : { participantBId: loserId, participantBName: loserId === match.participantAId ? match.participantAName : match.participantBName },
+            ? { participantAId: null, participantAName: null }
+            : { participantBId: null, participantBName: null },
         });
       }
     }
@@ -319,6 +524,8 @@ export async function updateMatchResult(matchId: string, requester: { id: string
 
 export async function updateMatchStatus(matchId: string, requester: { id: string; role: Role }, status: MatchStatus) {
   return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "matches" WHERE id = ${matchId} FOR UPDATE`;
+
     const match = await tx.match.findUnique({
       where: { id: matchId },
       include: { fixture: { include: { tournament: true } } },
