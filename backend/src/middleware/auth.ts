@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { Role } from '@prisma/client';
@@ -5,6 +6,63 @@ import { getEnv } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { JwtPayloadData } from '../types/auth';
 import { AppError } from '../utils/appError';
+
+export function computePasswordTokenVersion(passwordHash: string): string {
+  const env = getEnv();
+  return crypto
+    .createHmac('sha256', env.jwtSecret)
+    .update(passwordHash)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+export function createAuthRateLimiter(options: {
+  windowMs: number;
+  maxFailures: number;
+  maxRequests?: number;
+  keyPrefix: string;
+}) {
+  const buckets = new Map<string, { failures: number; requests: number; resetAt: number }>();
+
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    if (buckets.size > 10_000) {
+      for (const [key, entry] of buckets.entries()) {
+        if (entry.resetAt <= now) buckets.delete(key);
+      }
+    }
+
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const key = `${options.keyPrefix}:${clientIp}`;
+    let entry = buckets.get(key);
+    if (!entry || entry.resetAt <= now) {
+      entry = { failures: 0, requests: 0, resetAt: now + options.windowMs };
+      buckets.set(key, entry);
+    }
+
+    const maxRequests = options.maxRequests ?? Number.POSITIVE_INFINITY;
+    if (entry.failures >= options.maxFailures || entry.requests >= maxRequests) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      next(
+        new AppError(
+          429,
+          'Too many authentication attempts. Please try again later.',
+          'RATE_LIMIT_EXCEEDED'
+        )
+      );
+      return;
+    }
+
+    entry.requests += 1;
+    res.on('finish', () => {
+      if (res.statusCode >= 400 && res.statusCode !== 429) {
+        entry!.failures += 1;
+      }
+    });
+    next();
+  };
+}
 
 function extractBearerToken(req: Request): string | null {
   const authHeader = req.headers.authorization;
@@ -41,6 +99,7 @@ async function resolveUserFromToken(token: string) {
       id: true,
       name: true,
       email: true,
+      password: true,
       role: true,
       createdAt: true,
       updatedAt: true,
@@ -55,7 +114,17 @@ async function resolveUserFromToken(token: string) {
     throw new AppError(403, 'This user account is suspended.', 'USER_SUSPENDED');
   }
 
-  return user;
+  const expectedTokenVersion = computePasswordTokenVersion(user.password);
+  if (!decoded.tv || decoded.tv !== expectedTokenVersion) {
+    throw new AppError(
+      401,
+      'Authentication token has been invalidated. Please log in again.',
+      'TOKEN_REVOKED'
+    );
+  }
+
+  const { password: _password, ...authenticatedUser } = user;
+  return authenticatedUser;
 }
 
 export async function authenticate(

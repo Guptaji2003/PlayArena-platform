@@ -13,6 +13,7 @@ export interface JwtPayloadData {
   sub: string;
   role: Role;
   email: string;
+  tv?: string;
 }
 
 declare global {

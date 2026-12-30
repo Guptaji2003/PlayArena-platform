@@ -4,7 +4,6 @@ import { getEnv } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { publicUserSelect } from './auth.service';
 import { AppError } from '../utils/appError';
-import { createAuditLogTx } from './audit.service';
 
 export interface UpdateProfileInput {
   name?: string;
@@ -45,29 +44,15 @@ export async function updateUserProfile(userId: string, input: UpdateProfileInpu
     updateData.name = input.name.trim();
   }
 
-  if (input.email !== undefined) {
-    const normalizedEmail = input.email.trim().toLowerCase();
-    if (normalizedEmail !== existing.email) {
-      const emailTaken = await prisma.user.findUnique({
-        where: { email: normalizedEmail },
-        select: { id: true },
-      });
-      if (emailTaken) {
-        throw new AppError(
-          409,
-          'An account with this email address already exists.',
-          'EMAIL_EXISTS'
-        );
-      }
-      updateData.email = normalizedEmail;
-    }
-  }
+  const normalizedEmail = input.email !== undefined ? input.email.trim().toLowerCase() : undefined;
+  const isEmailChanging = normalizedEmail !== undefined && normalizedEmail !== existing.email;
+  const isPasswordChanging = input.newPassword !== undefined;
 
-  if (input.newPassword !== undefined) {
+  if (isEmailChanging || isPasswordChanging) {
     if (!input.currentPassword) {
       throw new AppError(
         400,
-        'Current password is required to set a new password.',
+        'Current password is required to change your email or password.',
         'CURRENT_PASSWORD_REQUIRED'
       );
     }
@@ -75,6 +60,24 @@ export async function updateUserProfile(userId: string, input: UpdateProfileInpu
     if (!matches) {
       throw new AppError(400, 'Current password is incorrect.', 'INVALID_CURRENT_PASSWORD');
     }
+  }
+
+  if (isEmailChanging && normalizedEmail !== undefined) {
+    const emailTaken = await prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      select: { id: true },
+    });
+    if (emailTaken) {
+      throw new AppError(
+        409,
+        'An account with this email address already exists.',
+        'EMAIL_EXISTS'
+      );
+    }
+    updateData.email = normalizedEmail;
+  }
+
+  if (isPasswordChanging && input.newPassword !== undefined) {
     const env = getEnv();
     updateData.password = await bcrypt.hash(input.newPassword, env.bcryptSaltRounds);
   }
@@ -90,15 +93,17 @@ export async function updateUserProfile(userId: string, input: UpdateProfileInpu
       data: updateData,
       select: publicUserSelect,
     });
-    await createAuditLogTx(tx, {
-      actorId: userId,
-      action: input.newPassword !== undefined ? AuditAction.PASSWORD_CHANGED : AuditAction.USER_ACCOUNT_UPDATED,
-      entityType: 'User',
-      entityId: userId,
-      details: {
-        ...(input.name !== undefined ? { nameChanged: true } : {}),
-        ...(input.email !== undefined ? { emailChanged: true } : {}),
-        ...(input.newPassword !== undefined ? { passwordChanged: true } : {}),
+    await tx.auditEvent.create({
+      data: {
+        actorId: userId,
+        action: input.newPassword !== undefined ? AuditAction.PASSWORD_CHANGED : AuditAction.USER_ACCOUNT_UPDATED,
+        entityType: 'User',
+        entityId: userId,
+        details: {
+          ...(input.name !== undefined ? { nameChanged: true } : {}),
+          ...(isEmailChanging ? { emailChanged: true } : {}),
+          ...(isPasswordChanging ? { passwordChanged: true } : {}),
+        },
       },
     });
     return saved;
@@ -143,12 +148,14 @@ export async function setUserSuspension(
       select: publicUserSelect,
     });
 
-    await createAuditLogTx(tx, {
-      actorId: requesterId || userId,
-      action: AuditAction.USER_ACCOUNT_UPDATED,
-      entityType: 'User',
-      entityId: userId,
-      details: { suspended },
+    await tx.auditEvent.create({
+      data: {
+        actorId: requesterId || userId,
+        action: AuditAction.USER_ACCOUNT_UPDATED,
+        entityType: 'User',
+        entityId: userId,
+        details: { suspended },
+      },
     });
 
     return saved;

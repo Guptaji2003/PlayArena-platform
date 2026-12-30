@@ -1,7 +1,6 @@
-import React, { useEffect, useState } from 'react';
-import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import React, { useState } from 'react';
+import { Link, NavLink, useNavigate } from 'react-router-dom';
 import {
-  Bell,
   Calendar,
   ClipboardList,
   LayoutDashboard,
@@ -15,7 +14,6 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { getUnreadNotificationCountApi } from '../api/notifications';
 import { RoleBadge } from './ui/StatusBadge';
 import { getDashboardPath } from '../utils/format';
 
@@ -112,30 +110,9 @@ function getNavItems(role: 'PLAYER' | 'ORGANIZER' | 'ADMIN'): NavItem[] {
 export function Layout({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
-  const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [unreadCount, setUnreadCount] = useState(0);
 
   const navItems = user ? getNavItems(user.role) : [];
-
-  useEffect(() => {
-    if (!user) {
-      setUnreadCount(0);
-      return;
-    }
-
-    const fetchUnread = () => {
-      void getUnreadNotificationCountApi()
-        .then(setUnreadCount)
-        .catch(() => setUnreadCount(0));
-    };
-
-    fetchUnread();
-    window.addEventListener('playarena:notifications-updated', fetchUnread);
-    return () => {
-      window.removeEventListener('playarena:notifications-updated', fetchUnread);
-    };
-  }, [user, location.pathname]);
 
   const handleLogout = () => {
     logout();
@@ -197,18 +174,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
           <div className="hidden items-center gap-3 md:flex">
             {user ? (
               <>
-                <Link
-                  to="/notifications"
-                  className="relative inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
-                  aria-label="Notifications"
-                >
-                  <Bell className="h-4 w-4" />
-                  {unreadCount > 0 && (
-                    <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-rose-500 px-1 text-center text-[10px] font-bold leading-4 text-white">
-                      {unreadCount > 99 ? '99+' : unreadCount}
-                    </span>
-                  )}
-                </Link>
                 <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
                   <span className="max-w-[140px] truncate text-sm font-medium text-slate-800">
                     {user.name}
@@ -256,14 +221,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   </span>
                   <RoleBadge role={user.role} />
                 </div>
-                <Link
-                  to="/notifications"
-                  onClick={() => setMobileOpen(false)}
-                  className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100"
-                >
-                  <Bell className="h-4 w-4" /> Notifications
-                  {unreadCount > 0 && <span className="ml-auto rounded-full bg-rose-500 px-2 text-xs text-white">{unreadCount}</span>}
-                </Link>
                 {navItems.map((item) => (
                   <NavLink
                     key={item.to}

@@ -3,9 +3,9 @@ import jwt from 'jsonwebtoken';
 import { AuditAction, Role } from '@prisma/client';
 import { getEnv } from '../config/env';
 import { prisma } from '../lib/prisma';
+import { computePasswordTokenVersion } from '../middleware/auth';
 import { JwtPayloadData } from '../types/auth';
 import { AppError } from '../utils/appError';
-import { createAuditLogTx } from './audit.service';
 
 export const publicUserSelect = {
   id: true,
@@ -74,12 +74,14 @@ export async function registerUser(input: RegisterInput) {
       select: publicUserSelect,
     });
 
-    await createAuditLogTx(tx, {
-      actorId: created.id,
-      action: AuditAction.USER_REGISTERED,
-      entityType: 'User',
-      entityId: created.id,
-      details: { role: created.role },
+    await tx.auditEvent.create({
+      data: {
+        actorId: created.id,
+        action: AuditAction.USER_REGISTERED,
+        entityType: 'User',
+        entityId: created.id,
+        details: { role: created.role },
+      },
     });
 
     return created;
@@ -89,6 +91,7 @@ export async function registerUser(input: RegisterInput) {
     sub: user.id,
     role: user.role,
     email: user.email,
+    tv: computePasswordTokenVersion(hashedPassword),
   });
 
   return { user, token };
@@ -109,20 +112,22 @@ export async function loginUser(input: LoginInput) {
     throw new AppError(401, 'Invalid email or password.', 'INVALID_CREDENTIALS');
   }
 
-  if (userWithPassword.isSuspended) {
-    throw new AppError(403, 'This user account is suspended.', 'USER_SUSPENDED');
-  }
   const passwordValid = await bcrypt.compare(input.password, userWithPassword.password);
   if (!passwordValid) {
     throw new AppError(401, 'Invalid email or password.', 'INVALID_CREDENTIALS');
   }
 
-  const { password: _password, ...user } = userWithPassword;
+  if (userWithPassword.isSuspended) {
+    throw new AppError(403, 'This user account is suspended.', 'USER_SUSPENDED');
+  }
+
+  const { password, ...user } = userWithPassword;
 
   const token = signAccessToken({
     sub: user.id,
     role: user.role,
     email: user.email,
+    tv: computePasswordTokenVersion(password),
   });
 
   return { user, token };

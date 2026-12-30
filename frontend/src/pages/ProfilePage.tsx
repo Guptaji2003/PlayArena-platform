@@ -59,10 +59,12 @@ export function ProfilePage() {
       return;
     }
 
-    if (newPassword && !currentPassword) {
+    const emailChanged = email.trim().toLowerCase() !== (user?.email || '').toLowerCase();
+
+    if ((newPassword || emailChanged) && !currentPassword) {
       setFeedback({
         type: 'error',
-        message: 'Current password is required to set a new password.',
+        message: 'Current password is required to change your email or password.',
       });
       return;
     }
@@ -72,9 +74,8 @@ export function ProfilePage() {
       const res = await updateMyProfileApi({
         name: name.trim(),
         email: email.trim(),
-        ...(newPassword
-          ? { currentPassword, newPassword }
-          : {}),
+        ...(currentPassword ? { currentPassword } : {}),
+        ...(newPassword ? { newPassword } : {}),
       });
       setUser(res.data.user);
       setCurrentPassword('');
@@ -173,8 +174,11 @@ export function ProfilePage() {
 
         <div className="border-t border-slate-200 pt-4">
           <h3 className="text-sm font-semibold text-slate-900">
-            Change Password (Optional)
+            Security & Password
           </h3>
+          <p className="mt-1 text-xs text-slate-500">
+            Current password is required whenever changing your email address or password.
+          </p>
           <div className="mt-3 grid gap-4 sm:grid-cols-2">
             <div>
               <label
