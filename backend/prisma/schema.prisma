@@ -101,7 +101,6 @@ enum NotificationType {
 enum MatchStatus {
   SCHEDULED
   LIVE
-  IN_PROGRESS
   COMPLETED
   POSTPONED
   CANCELLED

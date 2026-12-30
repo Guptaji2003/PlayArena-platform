@@ -201,7 +201,7 @@ export interface Registration {
 }
 
 export type FixtureStatus = 'DRAFT' | 'PUBLISHED';
-export type MatchStatus = 'SCHEDULED' | 'LIVE' | 'IN_PROGRESS' | 'COMPLETED' | 'POSTPONED' | 'CANCELLED' | 'BYE';
+export type MatchStatus = 'SCHEDULED' | 'LIVE' | 'COMPLETED' | 'POSTPONED' | 'CANCELLED' | 'BYE';
 
 export interface FixtureMatch {
   id: string;
