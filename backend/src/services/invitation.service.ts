@@ -67,6 +67,10 @@ type InvitationWithRelations = Prisma.TeamInvitationGetPayload<{
   include: typeof invitationInclude;
 }>;
 
+export function hashInvitationToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
 export function buildInvitationShareLinks(token: string, teamName: string) {
   const env = getEnv();
   const shareUrl = `${env.frontendUrl}/invitations/token/${token}`;
@@ -76,10 +80,15 @@ export function buildInvitationShareLinks(token: string, teamName: string) {
   return { shareUrl, whatsappShareUrl };
 }
 
-function formatInvitation(invitation: InvitationWithRelations) {
-  const links = buildInvitationShareLinks(invitation.token, invitation.team.name);
+function formatInvitation(invitation: InvitationWithRelations, rawToken?: string) {
+  const { token: _tokenHash, ...safeInvitation } = invitation;
+  if (!rawToken) {
+    return safeInvitation;
+  }
+  const links = buildInvitationShareLinks(rawToken, invitation.team.name);
   return {
-    ...invitation,
+    ...safeInvitation,
+    token: rawToken,
     shareUrl: links.shareUrl,
     whatsappShareUrl: links.whatsappShareUrl,
   };
@@ -136,7 +145,7 @@ export async function createTeamInvitation(
   // Expire any stale pending invitations for this team before transaction
   await expireStaleInvitations({ teamId });
 
-  const invitation = await prisma.$transaction(async (tx) => {
+  const { invitation, rawToken } = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "teams" WHERE id = ${teamId} FOR UPDATE`;
 
     const team = await tx.team.findUnique({
@@ -238,14 +247,15 @@ export async function createTeamInvitation(
       );
     }
 
-    const token = crypto.randomBytes(24).toString('hex');
+    const rawToken = crypto.randomBytes(24).toString('hex');
+    const tokenHash = hashInvitationToken(rawToken);
 
     const created = await tx.teamInvitation.create({
       data: {
         teamId,
         invitedById: captainId,
         invitedPlayerId: targetPlayer.id,
-        token,
+        token: tokenHash,
         status: InvitationStatus.PENDING,
         expiresAt: computedExpiresAt,
       },
@@ -266,10 +276,10 @@ export async function createTeamInvitation(
       entityId: created.id,
       details: { teamId, invitedPlayerId: targetPlayer.id },
     });
-    return created;
+    return { invitation: created, rawToken };
   });
 
-  return formatInvitation(invitation);
+  return formatInvitation(invitation, rawToken);
 }
 
 export async function listTeamInvitations(
@@ -315,7 +325,7 @@ export async function listTeamInvitations(
   ]);
 
   return {
-    invitations: invitations.map(formatInvitation),
+    invitations: invitations.map((invitation) => formatInvitation(invitation)),
     pagination: {
       page: query.page,
       limit: query.limit,
@@ -350,7 +360,7 @@ export async function listReceivedInvitations(
   ]);
 
   return {
-    invitations: invitations.map(formatInvitation),
+    invitations: invitations.map((invitation) => formatInvitation(invitation)),
     pagination: {
       page: query.page,
       limit: query.limit,
@@ -395,10 +405,11 @@ export async function getInvitationByToken(
   token: string,
   requester: { id: string; role: Role }
 ) {
-  await expireStaleInvitations({ token });
+  const tokenHash = hashInvitationToken(token);
+  await expireStaleInvitations({ token: tokenHash });
 
   const invitation = await prisma.teamInvitation.findUnique({
-    where: { token },
+    where: { token: tokenHash },
     include: invitationInclude,
   });
 
@@ -620,45 +631,64 @@ export async function acceptInvitation(invitationId: string, playerId: string) {
 export async function rejectInvitation(invitationId: string, playerId: string) {
   await markExpiredIfNeeded(invitationId);
 
-  const invitation = await prisma.teamInvitation.findUnique({
-    where: { id: invitationId },
-  });
-
-  if (!invitation) {
-    throw new AppError(404, 'Invitation not found.', 'INVITATION_NOT_FOUND');
-  }
-
-  if (invitation.invitedPlayerId !== playerId) {
-    throw new AppError(
-      403,
-      'Only the intended invited player can reject this invitation.',
-      'FORBIDDEN'
-    );
-  }
-
-  if (invitation.status === InvitationStatus.EXPIRED || invitation.expiresAt <= new Date()) {
-    throw new AppError(
-      409,
-      'This invitation has already expired.',
-      'INVITATION_EXPIRED'
-    );
-  }
-
-  if (invitation.status !== InvitationStatus.PENDING) {
-    throw new AppError(
-      409,
-      `Cannot reject invitation with status ${invitation.status}.`,
-      'INVALID_INVITATION_STATUS'
-    );
-  }
-
   const updated = await prisma.$transaction(async (tx) => {
-    const rejected = await tx.teamInvitation.update({
+    const precheck = await tx.teamInvitation.findUnique({
       where: { id: invitationId },
+      select: { id: true, teamId: true, invitedPlayerId: true },
+    });
+
+    if (!precheck) {
+      throw new AppError(404, 'Invitation not found.', 'INVITATION_NOT_FOUND');
+    }
+
+    if (precheck.invitedPlayerId !== playerId) {
+      throw new AppError(
+        403,
+        'Only the intended invited player can reject this invitation.',
+        'FORBIDDEN'
+      );
+    }
+
+    await tx.$queryRaw`SELECT id FROM "teams" WHERE id = ${precheck.teamId} FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM "team_invitations" WHERE id = ${invitationId} FOR UPDATE`;
+
+    const freshInvitation = await tx.teamInvitation.findUniqueOrThrow({
+      where: { id: invitationId },
+    });
+
+    if (freshInvitation.status === InvitationStatus.EXPIRED || freshInvitation.expiresAt <= new Date()) {
+      throw new AppError(
+        409,
+        'This invitation has already expired.',
+        'INVITATION_EXPIRED'
+      );
+    }
+
+    if (freshInvitation.status !== InvitationStatus.PENDING) {
+      throw new AppError(
+        409,
+        `Cannot reject invitation with status ${freshInvitation.status}.`,
+        'INVALID_INVITATION_STATUS'
+      );
+    }
+
+    const updatedRows = await tx.teamInvitation.updateMany({
+      where: { id: invitationId, status: InvitationStatus.PENDING },
       data: {
         status: InvitationStatus.REJECTED,
         respondedAt: new Date(),
       },
+    });
+    if (updatedRows.count === 0) {
+      throw new AppError(
+        409,
+        'Invitation status has already changed and cannot be rejected.',
+        'INVALID_INVITATION_STATUS'
+      );
+    }
+
+    const rejected = await tx.teamInvitation.findUniqueOrThrow({
+      where: { id: invitationId },
       include: invitationInclude,
     });
 
@@ -688,50 +718,70 @@ export async function rejectInvitation(invitationId: string, playerId: string) {
 export async function cancelInvitation(invitationId: string, requesterId: string) {
   await markExpiredIfNeeded(invitationId);
 
-  const invitation = await prisma.teamInvitation.findUnique({
-    where: { id: invitationId },
-    include: {
-      team: {
-        select: { captainId: true },
+  const updated = await prisma.$transaction(async (tx) => {
+    const precheck = await tx.teamInvitation.findUnique({
+      where: { id: invitationId },
+      include: {
+        team: {
+          select: { captainId: true },
+        },
       },
-    },
-  });
+    });
 
-  if (!invitation) {
-    throw new AppError(404, 'Invitation not found.', 'INVITATION_NOT_FOUND');
-  }
+    if (!precheck) {
+      throw new AppError(404, 'Invitation not found.', 'INVITATION_NOT_FOUND');
+    }
 
-  if (invitation.team.captainId !== requesterId) {
-    throw new AppError(
-      403,
-      'Only the team captain can cancel sent invitations.',
-      'FORBIDDEN'
-    );
-  }
+    if (precheck.team.captainId !== requesterId) {
+      throw new AppError(
+        403,
+        'Only the team captain can cancel sent invitations.',
+        'FORBIDDEN'
+      );
+    }
 
-  if (invitation.status === InvitationStatus.EXPIRED || invitation.expiresAt <= new Date()) {
-    throw new AppError(
-      409,
-      'This invitation has already expired.',
-      'INVITATION_EXPIRED'
-    );
-  }
+    await tx.$queryRaw`SELECT id FROM "teams" WHERE id = ${precheck.teamId} FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM "team_invitations" WHERE id = ${invitationId} FOR UPDATE`;
 
-  if (invitation.status !== InvitationStatus.PENDING) {
-    throw new AppError(
-      409,
-      `Cannot cancel invitation with status ${invitation.status}.`,
-      'INVALID_INVITATION_STATUS'
-    );
-  }
+    const freshInvitation = await tx.teamInvitation.findUniqueOrThrow({
+      where: { id: invitationId },
+    });
 
-  const updated = await prisma.teamInvitation.update({
-    where: { id: invitationId },
-    data: {
-      status: InvitationStatus.CANCELLED,
-      respondedAt: new Date(),
-    },
-    include: invitationInclude,
+    if (freshInvitation.status === InvitationStatus.EXPIRED || freshInvitation.expiresAt <= new Date()) {
+      throw new AppError(
+        409,
+        'This invitation has already expired.',
+        'INVITATION_EXPIRED'
+      );
+    }
+
+    if (freshInvitation.status !== InvitationStatus.PENDING) {
+      throw new AppError(
+        409,
+        `Cannot cancel invitation with status ${freshInvitation.status}.`,
+        'INVALID_INVITATION_STATUS'
+      );
+    }
+
+    const updatedRows = await tx.teamInvitation.updateMany({
+      where: { id: invitationId, status: InvitationStatus.PENDING },
+      data: {
+        status: InvitationStatus.CANCELLED,
+        respondedAt: new Date(),
+      },
+    });
+    if (updatedRows.count === 0) {
+      throw new AppError(
+        409,
+        'Invitation status has already changed and cannot be cancelled.',
+        'INVALID_INVITATION_STATUS'
+      );
+    }
+
+    return tx.teamInvitation.findUniqueOrThrow({
+      where: { id: invitationId },
+      include: invitationInclude,
+    });
   });
 
   return formatInvitation(updated);

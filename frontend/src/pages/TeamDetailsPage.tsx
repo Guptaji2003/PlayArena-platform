@@ -456,8 +456,8 @@ export function TeamDetailsPage() {
             </p>
             <div className="mt-4 flex flex-wrap gap-6 border-t border-slate-100 pt-4 text-sm text-slate-600">
               <span>
-                Captain: <strong className="text-slate-900">{team.captain.name}</strong> (
-                {team.captain.email})
+                Captain: <strong className="text-slate-900">{team.captain.name}</strong>
+                {team.captain.email ? ` (${team.captain.email})` : ''}
               </span>
               <span>
                 Roster Capacity:{' '}
@@ -644,23 +644,31 @@ export function TeamDetailsPage() {
 
                         {isPending && (
                           <div className="flex flex-wrap items-center gap-2 pt-1">
-                            <button
-                              type="button"
-                              onClick={() => handleCopyLink(inv)}
-                              className="btn-secondary px-2.5 py-1 text-xs"
-                            >
-                              <Copy className="h-3 w-3" />
-                              {copiedId === inv.id ? 'Copied!' : 'Copy Link'}
-                            </button>
-                            <a
-                              href={buildWhatsAppShareUrl(team.name, inv.token)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
-                            >
-                              <MessageCircle className="h-3 w-3" />
-                              WhatsApp
-                            </a>
+                            {inv.token ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyLink(inv)}
+                                  className="btn-secondary px-2.5 py-1 text-xs"
+                                >
+                                  <Copy className="h-3 w-3" />
+                                  {copiedId === inv.id ? 'Copied!' : 'Copy Link'}
+                                </button>
+                                <a
+                                  href={buildWhatsAppShareUrl(team.name, inv.token)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+                                >
+                                  <MessageCircle className="h-3 w-3" />
+                                  WhatsApp
+                                </a>
+                              </>
+                            ) : (
+                              <span className="text-xs text-slate-400">
+                                Share link is shown only when created
+                              </span>
+                            )}
                             <button
                               type="button"
                               onClick={() => setInviteToCancel(inv)}
@@ -706,7 +714,7 @@ export function TeamDetailsPage() {
                     <td className="px-6 py-3 font-medium text-slate-900">
                       {member.player.name}
                     </td>
-                    <td className="px-6 py-3 text-slate-600">{member.player.email}</td>
+                    <td className="px-6 py-3 text-slate-600">{member.player.email || '—'}</td>
                     <td className="px-6 py-3">
                       {memberIsCaptain ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">

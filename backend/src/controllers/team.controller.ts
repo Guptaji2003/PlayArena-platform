@@ -78,7 +78,7 @@ export const createTeamHandler = asyncHandler(async (req: Request, res: Response
 
 export const listTeamsHandler = asyncHandler(async (req: Request, res: Response) => {
   const query = parseWithSchema(listTeamsQuerySchema, req.query, 'Invalid query parameters');
-  const result = await listTeams(query);
+  const result = await listTeams(query, req.user);
 
   res.status(200).json({
     success: true,
@@ -102,7 +102,7 @@ export const listMyTeamsHandler = asyncHandler(async (req: Request, res: Respons
 
 export const getTeamHandler = asyncHandler(async (req: Request, res: Response) => {
   const teamId = parseWithSchema(uuidParamSchema, req.params.teamId, 'Invalid team ID');
-  const team = await getTeamById(teamId);
+  const team = await getTeamById(teamId, req.user);
 
   res.status(200).json({
     success: true,

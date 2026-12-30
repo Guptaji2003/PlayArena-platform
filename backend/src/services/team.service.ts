@@ -67,6 +67,39 @@ const teamDetailsInclude = {
   },
 } as const;
 
+type TeamWithDetails = Prisma.TeamGetPayload<{
+  include: typeof teamDetailsInclude;
+}>;
+
+function sanitizeTeamForRequester(
+  team: TeamWithDetails,
+  requester?: { id: string; role: Role }
+) {
+  const canSeeEmails = Boolean(
+    requester &&
+      (requester.role === Role.ADMIN ||
+        team.captainId === requester.id ||
+        team.members.some((member) => member.playerId === requester.id))
+  );
+
+  if (canSeeEmails) {
+    return team;
+  }
+
+  const { email: _captainEmail, ...captainWithoutEmail } = team.captain;
+  return {
+    ...team,
+    captain: captainWithoutEmail,
+    members: team.members.map((member) => {
+      const { email: _memberEmail, ...playerWithoutEmail } = member.player;
+      return {
+        ...member,
+        player: playerWithoutEmail,
+      };
+    }),
+  };
+}
+
 export async function createTeam(captainId: string, input: CreateTeamInput) {
   return prisma.$transaction(async (tx) => {
     const team = await tx.team.create({
@@ -99,7 +132,10 @@ export async function createTeam(captainId: string, input: CreateTeamInput) {
   });
 }
 
-export async function listTeams(query: ListTeamsQuery) {
+export async function listTeams(
+  query: ListTeamsQuery,
+  requester?: { id: string; role: Role }
+) {
   const where: Prisma.TeamWhereInput = {};
 
   if (query.search) {
@@ -123,7 +159,7 @@ export async function listTeams(query: ListTeamsQuery) {
   ]);
 
   return {
-    teams,
+    teams: teams.map((team) => sanitizeTeamForRequester(team, requester)),
     pagination: {
       page: query.page,
       limit: query.limit,
@@ -176,7 +212,10 @@ export async function listMyTeams(userId: string, query: ListTeamsQuery) {
   };
 }
 
-export async function getTeamById(teamId: string) {
+export async function getTeamById(
+  teamId: string,
+  requester?: { id: string; role: Role }
+) {
   const team = await prisma.team.findUnique({
     where: { id: teamId },
     include: teamDetailsInclude,
@@ -186,7 +225,7 @@ export async function getTeamById(teamId: string) {
     throw new AppError(404, 'Team not found.', 'TEAM_NOT_FOUND');
   }
 
-  return team;
+  return sanitizeTeamForRequester(team, requester);
 }
 
 export async function updateTeam(
@@ -368,6 +407,23 @@ export async function addTeamMember(
       );
     }
 
+    const acceptedInvitation = await tx.teamInvitation.findFirst({
+      where: {
+        teamId,
+        invitedPlayerId: targetPlayer.id,
+        status: InvitationStatus.ACCEPTED,
+      },
+      select: { id: true },
+    });
+
+    if (!acceptedInvitation) {
+      throw new AppError(
+        403,
+        'Player must accept a team invitation before being added to the roster.',
+        'INVITATION_ACCEPTANCE_REQUIRED'
+      );
+    }
+
     // Ensure adding this member does not violate active tournament rules
     const teamActiveRegistrations = await tx.registration.findMany({
       where: {
@@ -432,18 +488,6 @@ export async function addTeamMember(
       data: {
         teamId,
         playerId: targetPlayer.id,
-      },
-    });
-
-    await tx.teamInvitation.updateMany({
-      where: {
-        teamId,
-        invitedPlayerId: targetPlayer.id,
-        status: InvitationStatus.PENDING,
-      },
-      data: {
-        status: InvitationStatus.ACCEPTED,
-        respondedAt: new Date(),
       },
     });
 

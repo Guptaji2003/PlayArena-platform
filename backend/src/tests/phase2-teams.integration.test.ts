@@ -213,11 +213,17 @@ test('Phase 2 Team Invitations, Membership Management, WhatsApp Links, and Tourn
   );
   assert.equal(dupInviteRes.status, 409);
 
-  // 3. Verify invitation appears for invited player & token lookup works
+  // 3. Verify invitation appears for invited player, token is hashed at rest, and list/detail omit token
+  const storedInvite = await prisma.teamInvitation.findUniqueOrThrow({
+    where: { id: invitation1.id },
+  });
+  assert.notEqual(storedInvite.token, invitation1.token);
+
   const receivedRes = await apiCall(server, 'GET', '/api/invitations/received', player2.token);
   assert.equal(receivedRes.status, 200);
   assert.equal(receivedRes.json.data.invitations.length, 1);
   assert.equal(receivedRes.json.data.invitations[0].id, invitation1.id);
+  assert.equal(receivedRes.json.data.invitations[0].token, undefined);
 
   const tokenRes = await apiCall(
     server,
@@ -227,6 +233,17 @@ test('Phase 2 Team Invitations, Membership Management, WhatsApp Links, and Tourn
   );
   assert.equal(tokenRes.status, 200);
   assert.equal(tokenRes.json.data.invitation.team.name, 'Apex Strikers');
+  assert.equal(tokenRes.json.data.invitation.token, undefined);
+
+  // Team detail hides emails from non-members and reveals emails to members
+  const nonMemberTeamRes = await apiCall(server, 'GET', `/api/teams/${teamId}`, player4.token);
+  assert.equal(nonMemberTeamRes.status, 200);
+  assert.equal(nonMemberTeamRes.json.data.team.captain.email, undefined);
+  assert.equal(nonMemberTeamRes.json.data.team.members[0].player.email, undefined);
+
+  const captainTeamRes = await apiCall(server, 'GET', `/api/teams/${teamId}`, captain.token);
+  assert.equal(captainTeamRes.status, 200);
+  assert.equal(captainTeamRes.json.data.team.captain.email, captain.user.email);
 
   // Unauthorized player cannot accept someone else's invitation
   const unauthAccept = await apiCall(
@@ -363,11 +380,28 @@ test('Phase 2 Team Invitations, Membership Management, WhatsApp Links, and Tourn
   );
   assert.equal(capRemoveSelf.status, 400);
 
-  // Add player3 directly then let player3 leave
-  const addP3Res = await apiCall(server, 'POST', `/api/teams/${teamId}/members`, captain.token, {
+  // Adding a player directly without an accepted invitation is rejected
+  const uninvitedAddRes = await apiCall(server, 'POST', `/api/teams/${teamId}/members`, captain.token, {
     email: player3.user.email,
   });
-  assert.equal(addP3Res.status, 201);
+  assert.equal(uninvitedAddRes.status, 403);
+
+  // Invite player3, accept invitation, then let player3 leave
+  const p3InviteRes = await apiCall(
+    server,
+    'POST',
+    `/api/teams/${teamId}/invitations`,
+    captain.token,
+    { email: player3.user.email }
+  );
+  assert.equal(p3InviteRes.status, 201);
+  const p3AcceptRes = await apiCall(
+    server,
+    'PATCH',
+    `/api/invitations/${p3InviteRes.json.data.invitation.id}/accept`,
+    player3.token
+  );
+  assert.equal(p3AcceptRes.status, 200);
 
   const p3LeaveRes = await apiCall(server, 'POST', `/api/teams/${teamId}/leave`, player3.token);
   assert.equal(p3LeaveRes.status, 200);
@@ -451,14 +485,21 @@ test('Phase 2 Team Invitations, Membership Management, WhatsApp Links, and Tourn
   assert.equal(dupTeamReg.status, 409);
 
   // Adding a 3rd member to Apex Strikers while registered in a maxTeamSize=2 tournament is blocked
-  const exceedTourSizeAdd = await apiCall(
+  const p4InviteRes = await apiCall(
     server,
     'POST',
-    `/api/teams/${teamId}/members`,
+    `/api/teams/${teamId}/invitations`,
     captain.token,
     { email: player4.user.email }
   );
-  assert.equal(exceedTourSizeAdd.status, 409);
+  assert.equal(p4InviteRes.status, 201);
+  const exceedTourSizeAccept = await apiCall(
+    server,
+    'PATCH',
+    `/api/invitations/${p4InviteRes.json.data.invitation.id}/accept`,
+    player4.token
+  );
+  assert.equal(exceedTourSizeAccept.status, 409);
 
   // Player2 cannot join another team and represent two different teams in the same tournament
   const teamBRes = await apiCall(server, 'POST', '/api/teams', player3.token, {
@@ -466,9 +507,21 @@ test('Phase 2 Team Invitations, Membership Management, WhatsApp Links, and Tourn
     maxSize: 5,
   });
   const teamBId = teamBRes.json.data.team.id as string;
-  await apiCall(server, 'POST', `/api/teams/${teamBId}/members`, player3.token, {
-    email: player2.user.email,
-  });
+  const teamBInvite = await apiCall(
+    server,
+    'POST',
+    `/api/teams/${teamBId}/invitations`,
+    player3.token,
+    { email: player2.user.email }
+  );
+  assert.equal(teamBInvite.status, 201);
+  const teamBAccept = await apiCall(
+    server,
+    'PATCH',
+    `/api/invitations/${teamBInvite.json.data.invitation.id}/accept`,
+    player2.token
+  );
+  assert.equal(teamBAccept.status, 200);
 
   const conflictReg = await apiCall(
     server,
