@@ -4,6 +4,20 @@ import { getEnv } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { AppError } from '../utils/appError';
 
+const STALE_PROCESSING_MS = 5 * 60 * 1000;
+const SMTP_CONNECTION_TIMEOUT_MS = 10_000;
+const SMTP_GREETING_TIMEOUT_MS = 10_000;
+const SMTP_SOCKET_TIMEOUT_MS = 15_000;
+
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export interface NotificationMessage {
   userId: string;
   email?: string | null;
@@ -43,6 +57,9 @@ export class EmailNotificationService implements INotificationService {
       port: env.smtpPort,
       secure: env.smtpPort === 465,
       auth: { user: env.smtpUsername, pass: env.smtpPassword },
+      connectionTimeout: SMTP_CONNECTION_TIMEOUT_MS,
+      greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
+      socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
     });
 
     await transporter.sendMail({
@@ -50,7 +67,7 @@ export class EmailNotificationService implements INotificationService {
       to: notification.email,
       subject: notification.title,
       text: notification.message,
-      html: `<h2>${notification.title}</h2><p>${notification.message}</p>`,
+      html: `<h2>${escapeHtml(notification.title)}</h2><p>${escapeHtml(notification.message)}</p>`,
     });
   }
 }
@@ -97,6 +114,18 @@ export async function createNotificationTx(
 }
 
 export async function deliverPendingNotifications(limit = 20): Promise<number> {
+  const staleBefore = new Date(Date.now() - STALE_PROCESSING_MS);
+  await prisma.notification.updateMany({
+    where: {
+      deliveryStatus: 'PROCESSING',
+      createdAt: { lt: staleBefore },
+    },
+    data: {
+      deliveryStatus: 'PENDING',
+      deliveryError: 'Reclaimed stale processing notification.',
+    },
+  });
+
   const pending = await prisma.notification.findMany({
     where: { deliveryStatus: 'PENDING' },
     include: { user: { select: { email: true } } },
@@ -184,10 +213,21 @@ export async function retryNotificationDelivery(notificationId: string, userId: 
   });
   if (!notification) throw new AppError(404, 'Notification not found.', 'NOTIFICATION_NOT_FOUND');
 
-  await prisma.notification.update({
-    where: { id: notificationId },
-    data: { deliveryAttemptCount: { increment: 1 }, deliveryStatus: 'PENDING', deliveryError: null },
+  const claimed = await prisma.notification.updateMany({
+    where: { id: notificationId, userId, deliveryStatus: 'FAILED' },
+    data: {
+      deliveryStatus: 'PROCESSING',
+      deliveryAttemptCount: { increment: 1 },
+      deliveryError: null,
+    },
   });
+  if (claimed.count === 0) {
+    throw new AppError(
+      409,
+      'Only failed notifications can be retried.',
+      'NOTIFICATION_RETRY_NOT_ALLOWED'
+    );
+  }
 
   try {
     await dispatchNotification({

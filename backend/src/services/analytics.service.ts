@@ -71,15 +71,28 @@ export function calculateParticipantStats(
     stats.scoresFor += ownScore;
     stats.scoresAgainst += opponentScore;
 
-    if (match.isDraw || ownScore === opponentScore) {
+    const participantId = isA ? match.participantAId : match.participantBId;
+
+    if (match.isDraw) {
       stats.draws += 1;
       stats.points += match.fixture.tournament.leaderboardDrawPoints;
+    } else if (match.winnerRegistrationId !== null) {
+      if (match.winnerRegistrationId === participantId) {
+        stats.wins += 1;
+        stats.points += match.fixture.tournament.leaderboardWinPoints;
+      } else {
+        stats.losses += 1;
+        stats.points += match.fixture.tournament.leaderboardLossPoints;
+      }
     } else if (ownScore > opponentScore) {
       stats.wins += 1;
       stats.points += match.fixture.tournament.leaderboardWinPoints;
-    } else {
+    } else if (ownScore < opponentScore) {
       stats.losses += 1;
       stats.points += match.fixture.tournament.leaderboardLossPoints;
+    } else {
+      stats.draws += 1;
+      stats.points += match.fixture.tournament.leaderboardDrawPoints;
     }
   }
 
@@ -89,8 +102,21 @@ export function calculateParticipantStats(
 export async function getPlayerStatistics(userId: string) {
   const registrations = await prisma.registration.findMany({
     where: {
-      playerId: userId,
-      status: { in: [RegistrationStatus.CONFIRMED, RegistrationStatus.PENDING, RegistrationStatus.WAITLISTED] },
+      OR: [
+        {
+          playerId: userId,
+          status: { in: [RegistrationStatus.CONFIRMED, RegistrationStatus.PENDING, RegistrationStatus.WAITLISTED] },
+        },
+        {
+          status: RegistrationStatus.CONFIRMED,
+          team: {
+            OR: [
+              { captainId: userId },
+              { members: { some: { playerId: userId } } },
+            ],
+          },
+        },
+      ],
     },
     select: { id: true, tournamentId: true },
   });
