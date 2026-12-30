@@ -202,6 +202,13 @@ export function generateGroupStageRounds(participants: FixtureParticipant[], gro
   if (!Number.isInteger(groupCount) || groupCount < 1) throw new Error('Group count must be a positive integer.');
   if (!Number.isInteger(qualifiersPerGroup) || qualifiersPerGroup < 1) throw new Error('Qualifiers per group must be a positive integer.');
   if (groupCount > participants.length) throw new Error('Group count cannot exceed participant count.');
+  const smallestGroupSize = Math.floor(participants.length / groupCount);
+  if (smallestGroupSize < 2) {
+    throw new Error('Each group must have at least two participants.');
+  }
+  if (qualifiersPerGroup > smallestGroupSize) {
+    throw new Error('Qualifiers per group cannot exceed the smallest group size.');
+  }
   const groups: FixtureParticipant[][] = Array.from({ length: groupCount }, () => []);
   participants.forEach((participant, index) => groups[index % groupCount].push(participant));
 

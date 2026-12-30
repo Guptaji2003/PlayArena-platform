@@ -1,5 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+
+process.env.NODE_ENV = 'test';
+process.env.DATABASE_URL =
+  process.env.DATABASE_URL || 'postgresql://postgres:test@localhost:5432/playarena_test';
+process.env.JWT_SECRET =
+  process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-characters';
+
 import {
   generateKnockoutRounds,
   generateRoundRobinRounds,
@@ -7,6 +14,7 @@ import {
   generateDoubleEliminationRounds,
   generateGroupStageRounds,
 } from '../services/fixture-generator';
+import { intervalsOverlap } from '../services/fixture.service';
 
 function participants(count: number): FixtureParticipant[] {
   return Array.from({ length: count }, (_, index) => ({
@@ -77,4 +85,20 @@ test('group stage 8 participants creates groups and knockout placeholder rounds'
 test('generation algorithms reject fewer than two participants', () => {
   assert.throws(() => generateRoundRobinRounds(participants(1)), /at least two/i);
   assert.throws(() => generateKnockoutRounds(participants(1)), /at least two/i);
+});
+
+test('group stage rejects singleton groups and qualifiers exceeding smallest group size', () => {
+  assert.throws(() => generateGroupStageRounds(participants(5), 3, 1), /at least two/i);
+  assert.throws(() => generateGroupStageRounds(participants(5), 2, 3), /smallest group size/i);
+});
+
+test('intervalsOverlap detects overlapping intervals while allowing adjacent slots', () => {
+  const ten = Date.UTC(2027, 0, 1, 10, 0);
+  const tenThirty = Date.UTC(2027, 0, 1, 10, 30);
+  const eleven = Date.UTC(2027, 0, 1, 11, 0);
+  const elevenThirty = Date.UTC(2027, 0, 1, 11, 30);
+  const twelve = Date.UTC(2027, 0, 1, 12, 0);
+
+  assert.equal(intervalsOverlap(ten, eleven, tenThirty, elevenThirty), true);
+  assert.equal(intervalsOverlap(ten, eleven, eleven, twelve), false);
 });

@@ -48,7 +48,7 @@ const fixtureInclude = {
               id: true,
               playerId: true,
               teamId: true,
-              player: { select: { id: true, name: true, email: true } },
+              player: { select: { id: true, name: true } },
               team: { select: { id: true, name: true, captainId: true } },
             },
           },
@@ -57,7 +57,7 @@ const fixtureInclude = {
               id: true,
               playerId: true,
               teamId: true,
-              player: { select: { id: true, name: true, email: true } },
+              player: { select: { id: true, name: true } },
               team: { select: { id: true, name: true, captainId: true } },
             },
           },
@@ -66,7 +66,7 @@ const fixtureInclude = {
               id: true,
               playerId: true,
               teamId: true,
-              player: { select: { id: true, name: true, email: true } },
+              player: { select: { id: true, name: true } },
               team: { select: { id: true, name: true, captainId: true } },
             },
           },
@@ -77,7 +77,7 @@ const fixtureInclude = {
 } as const;
 
 const registrationParticipantInclude = {
-  player: { select: { id: true, name: true, email: true } },
+  player: { select: { id: true, name: true } },
   team: {
     select: {
       id: true,
@@ -115,6 +115,22 @@ function extractDateAndTimeParts(date: Date): { scheduledDate: Date; startTime: 
   const hours = String(date.getUTCHours()).padStart(2, '0');
   const minutes = String(date.getUTCMinutes()).padStart(2, '0');
   return { scheduledDate, startTime: `${hours}:${minutes}` };
+}
+
+const DEFAULT_MATCH_DURATION_MINUTES = 60;
+
+export function intervalsOverlap(
+  startA: number,
+  endA: number,
+  startB: number,
+  endB: number
+): boolean {
+  return startA < endB && startB < endA;
+}
+
+interface ScheduledInterval {
+  startMs: number;
+  endMs: number;
 }
 
 interface ScheduledSlot {
@@ -162,7 +178,7 @@ async function computeAutoSchedules(
   if (playableEntries.length === 0) return result;
 
   const windowMs = params.tournamentEnd.getTime() - params.tournamentStart.getTime();
-  const preferredMinutes = params.matchIntervalMinutes ?? 60;
+  const preferredMinutes = params.matchIntervalMinutes ?? DEFAULT_MATCH_DURATION_MINUTES;
   const playableByRound = new Map<number, number>();
   for (const item of playableEntries) {
     playableByRound.set(item.roundIndex, (playableByRound.get(item.roundIndex) ?? 0) + 1);
@@ -187,12 +203,16 @@ async function computeAutoSchedules(
     }
   }
 
+  const existingMatchDurationMs = DEFAULT_MATCH_DURATION_MINUTES * 60_000;
   const existingMatches = await tx.match.findMany({
     where: {
       ...(params.excludeFixtureId ? { fixtureId: { not: params.excludeFixtureId } } : {}),
       isBye: false,
       status: { not: MatchStatus.CANCELLED },
-      scheduledAt: { gte: params.tournamentStart, lte: params.tournamentEnd },
+      scheduledAt: {
+        gte: new Date(params.tournamentStart.getTime() - existingMatchDurationMs),
+        lte: new Date(params.tournamentEnd.getTime() + stepMs),
+      },
     },
     include: {
       participantA: { include: registrationParticipantInclude },
@@ -200,18 +220,27 @@ async function computeAutoSchedules(
     },
   });
 
-  const bookedVenues = new Set<string>();
-  const bookedPlayers = new Set<string>();
+  const bookedVenues = new Map<string, ScheduledInterval[]>();
+  const bookedPlayers = new Map<string, ScheduledInterval[]>();
 
   for (const em of existingMatches) {
     if (!em.scheduledAt || !em.venue) continue;
-    const ts = em.scheduledAt.getTime();
-    bookedVenues.add(`${em.venue.trim().toLowerCase()}@${ts}`);
+    const interval: ScheduledInterval = {
+      startMs: em.scheduledAt.getTime(),
+      endMs: em.scheduledAt.getTime() + existingMatchDurationMs,
+    };
+    const venueKey = em.venue.trim().toLowerCase();
+    bookedVenues.set(venueKey, [...(bookedVenues.get(venueKey) ?? []), interval]);
+
     if (em.participantA) {
-      for (const pid of getParticipantPlayerIds(em.participantA)) bookedPlayers.add(`${pid}@${ts}`);
+      for (const pid of getParticipantPlayerIds(em.participantA)) {
+        bookedPlayers.set(pid, [...(bookedPlayers.get(pid) ?? []), interval]);
+      }
     }
     if (em.participantB) {
-      for (const pid of getParticipantPlayerIds(em.participantB)) bookedPlayers.add(`${pid}@${ts}`);
+      for (const pid of getParticipantPlayerIds(em.participantB)) {
+        bookedPlayers.set(pid, [...(bookedPlayers.get(pid) ?? []), interval]);
+      }
     }
   }
 
@@ -228,14 +257,25 @@ async function computeAutoSchedules(
 
     let placed: ScheduledSlot | null = null;
     for (let candidateMs = roundStartCursorMs; candidateMs <= params.tournamentEnd.getTime(); candidateMs += stepMs) {
-      const hasPlayerConflict = item.playerIds.some((pid) => bookedPlayers.has(`${pid}@${candidateMs}`));
+      const candidateEndMs = candidateMs + stepMs;
+      const hasPlayerConflict = item.playerIds.some((pid) =>
+        (bookedPlayers.get(pid) ?? []).some((booked) =>
+          intervalsOverlap(candidateMs, candidateEndMs, booked.startMs, booked.endMs)
+        )
+      );
       if (hasPlayerConflict) continue;
 
       for (const venue of venues) {
-        const venueKey = `${venue.toLowerCase()}@${candidateMs}`;
-        if (!bookedVenues.has(venueKey)) {
-          bookedVenues.add(venueKey);
-          for (const pid of item.playerIds) bookedPlayers.add(`${pid}@${candidateMs}`);
+        const venueKey = venue.toLowerCase();
+        const venueConflict = (bookedVenues.get(venueKey) ?? []).some((booked) =>
+          intervalsOverlap(candidateMs, candidateEndMs, booked.startMs, booked.endMs)
+        );
+        if (!venueConflict) {
+          const newInterval = { startMs: candidateMs, endMs: candidateEndMs };
+          bookedVenues.set(venueKey, [...(bookedVenues.get(venueKey) ?? []), newInterval]);
+          for (const pid of item.playerIds) {
+            bookedPlayers.set(pid, [...(bookedPlayers.get(pid) ?? []), newInterval]);
+          }
           const scheduledAt = new Date(candidateMs);
           const { scheduledDate, startTime } = extractDateAndTimeParts(scheduledAt);
           placed = { scheduledAt, scheduledDate, startTime, venue };
@@ -289,11 +329,25 @@ export async function generateFixtures(
 
     const existingFixture = tournament.fixtures[0];
     if (existingFixture) {
-      const completed = await tx.match.count({
-        where: { fixtureId: existingFixture.id, status: MatchStatus.COMPLETED },
+      const startedOrScoredCount = await tx.match.count({
+        where: {
+          fixtureId: existingFixture.id,
+          isBye: false,
+          OR: [
+            { status: { in: [MatchStatus.LIVE, MatchStatus.COMPLETED] } },
+            { participantAScore: { not: null } },
+            { participantBScore: { not: null } },
+            { winnerRegistrationId: { not: null } },
+            { resultRecordedAt: { not: null } },
+          ],
+        },
       });
-      if (completed > 0) {
-        throw new AppError(409, 'Fixtures cannot be regenerated after a match has been completed.', 'MATCH_COMPLETED');
+      if (startedOrScoredCount > 0) {
+        throw new AppError(
+          409,
+          'Fixtures cannot be regenerated after play has started or scores have been recorded.',
+          'MATCH_PLAY_STARTED'
+        );
       }
       if (existingFixture.status === 'PUBLISHED' && !options.confirmOverwrite) {
         throw new AppError(409, 'Published fixtures cannot be silently overwritten.', 'FIXTURES_PUBLISHED');
@@ -347,8 +401,12 @@ export async function generateFixtures(
       if (!tournament.groupCount || !tournament.qualifiersPerGroup) {
         throw new AppError(400, 'Group count and qualifiers per group are required.', 'INVALID_GROUP_CONFIG');
       }
-      if (tournament.groupCount > participants.length) {
-        throw new AppError(400, 'Group count cannot exceed confirmed participant count.', 'INVALID_GROUP_CONFIG');
+      const smallestGroupSize = Math.floor(participants.length / tournament.groupCount);
+      if (smallestGroupSize < 2) {
+        throw new AppError(400, 'Each group must have at least 2 confirmed participants.', 'INVALID_GROUP_CONFIG');
+      }
+      if (tournament.qualifiersPerGroup > smallestGroupSize) {
+        throw new AppError(400, 'Qualifiers per group cannot exceed the smallest group size.', 'INVALID_GROUP_CONFIG');
       }
     }
 
@@ -502,10 +560,10 @@ export async function generateFixtures(
             slot = matchIndex % 2 === 0 ? 'A' : 'B';
           }
 
-          // Wire loser destination into Losers bracket
+          // Wire loser destination into Losers bracket (skip BYE matches which have no loser)
           let loserNextMatchId: string | undefined;
           let loserSlot: 'A' | 'B' = 'A';
-          if (loserRoundIndices.length > 0) {
+          if (loserRoundIndices.length > 0 && !round.matches[matchIndex].isBye) {
             if (wi === 0) {
               const targetLoserIdx = loserRoundIndices[0];
               const targetMatchCount = generated[targetLoserIdx].matches.length;
@@ -763,7 +821,11 @@ export async function rescheduleMatch(
     }
 
     const trimmedVenue = input.venue.trim();
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${trimmedVenue.toLowerCase()}@${scheduledAt.toISOString()}`}))`;
+    const durationMs = DEFAULT_MATCH_DURATION_MINUTES * 60_000;
+    const overlapWindowStart = new Date(scheduledAt.getTime() - durationMs);
+    const overlapWindowEnd = new Date(scheduledAt.getTime() + durationMs);
+
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${trimmedVenue.toLowerCase()}))`;
 
     const venueConflict = await tx.match.findFirst({
       where: {
@@ -771,13 +833,24 @@ export async function rescheduleMatch(
         isBye: false,
         status: { not: MatchStatus.CANCELLED },
         venue: { equals: trimmedVenue, mode: 'insensitive' },
-        scheduledDate,
-        startTime: input.startTime.trim(),
+        OR: [
+          {
+            scheduledAt: {
+              gt: overlapWindowStart,
+              lt: overlapWindowEnd,
+            },
+          },
+          {
+            scheduledAt: null,
+            scheduledDate,
+            startTime: input.startTime.trim(),
+          },
+        ],
       },
       select: { id: true },
     });
     if (venueConflict) {
-      throw new AppError(409, 'The venue is already booked for another match at this time.', 'VENUE_SCHEDULE_CONFLICT');
+      throw new AppError(409, 'The venue is already booked for an overlapping match interval.', 'VENUE_SCHEDULE_CONFLICT');
     }
 
     const participantRegIds = [match.participantAId, match.participantBId].filter((id): id is string => Boolean(id));
@@ -792,38 +865,55 @@ export async function rescheduleMatch(
           id: { not: matchId },
           isBye: false,
           status: { not: MatchStatus.CANCELLED },
-          scheduledDate,
-          startTime: input.startTime.trim(),
-          OR: [
-            ...(participantRegIds.length > 0
-              ? [{ participantAId: { in: participantRegIds } }, { participantBId: { in: participantRegIds } }]
-              : []),
-            ...(pIdList.length > 0
-              ? [
-                  {
-                    participantA: {
-                      OR: [
-                        { playerId: { in: pIdList } },
-                        { team: { OR: [{ captainId: { in: pIdList } }, { members: { some: { playerId: { in: pIdList } } } }] } },
-                      ],
-                    },
+          AND: [
+            {
+              OR: [
+                {
+                  scheduledAt: {
+                    gt: overlapWindowStart,
+                    lt: overlapWindowEnd,
                   },
-                  {
-                    participantB: {
-                      OR: [
-                        { playerId: { in: pIdList } },
-                        { team: { OR: [{ captainId: { in: pIdList } }, { members: { some: { playerId: { in: pIdList } } } }] } },
-                      ],
-                    },
-                  },
-                ]
-              : []),
+                },
+                {
+                  scheduledAt: null,
+                  scheduledDate,
+                  startTime: input.startTime.trim(),
+                },
+              ],
+            },
+            {
+              OR: [
+                ...(participantRegIds.length > 0
+                  ? [{ participantAId: { in: participantRegIds } }, { participantBId: { in: participantRegIds } }]
+                  : []),
+                ...(pIdList.length > 0
+                  ? [
+                      {
+                        participantA: {
+                          OR: [
+                            { playerId: { in: pIdList } },
+                            { team: { OR: [{ captainId: { in: pIdList } }, { members: { some: { playerId: { in: pIdList } } } }] } },
+                          ],
+                        },
+                      },
+                      {
+                        participantB: {
+                          OR: [
+                            { playerId: { in: pIdList } },
+                            { team: { OR: [{ captainId: { in: pIdList } }, { members: { some: { playerId: { in: pIdList } } } }] } },
+                          ],
+                        },
+                      },
+                    ]
+                  : []),
+              ],
+            },
           ],
         },
         select: { id: true },
       });
       if (participantConflict) {
-        throw new AppError(409, 'A participant is already scheduled for another match at this time.', 'PARTICIPANT_SCHEDULE_CONFLICT');
+        throw new AppError(409, 'A participant is already scheduled for an overlapping match interval.', 'PARTICIPANT_SCHEDULE_CONFLICT');
       }
     }
 
