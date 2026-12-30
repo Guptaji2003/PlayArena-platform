@@ -2,9 +2,8 @@ import { AuditAction, NotificationType, Prisma, RegistrationStatus, Registration
 import { prisma } from '../lib/prisma';
 import { publicUserSelect } from './auth.service';
 import { AppError } from '../utils/appError';
-import { createAuditLog } from './audit.service';
-import { createNotificationTx } from './notification.service';
 import { createAuditLogTx } from './audit.service';
+import { createNotificationTx } from './notification.service';
 
 export interface CreateTournamentInput {
   name: string;
@@ -182,52 +181,56 @@ export async function createTournament(organizerId: string, input: CreateTournam
     );
   }
 
-  const tournament = await prisma.tournament.create({
-    data: {
-      name: input.name.trim(),
-      description: input.description.trim(),
-      sport: input.sport.trim(),
-      format: input.format.trim(),
-      registrationType: input.registrationType,
-      maxParticipants: input.maxParticipants,
-      minTeamSize:
-        input.registrationType === RegistrationType.TEAM
-          ? (input.minTeamSize ?? null)
-          : null,
-      maxTeamSize:
-        input.registrationType === RegistrationType.TEAM
-          ? (input.maxTeamSize ?? null)
-          : null,
-      ...(input.leaderboardWinPoints !== undefined
-        ? { leaderboardWinPoints: input.leaderboardWinPoints }
-        : {}),
-      ...(input.leaderboardDrawPoints !== undefined
-        ? { leaderboardDrawPoints: input.leaderboardDrawPoints }
-        : {}),
-      ...(input.leaderboardLossPoints !== undefined
-        ? { leaderboardLossPoints: input.leaderboardLossPoints }
-        : {}),
-      ...(input.groupCount !== undefined ? { groupCount: input.groupCount } : {}),
-      ...(input.qualifiersPerGroup !== undefined
-        ? { qualifiersPerGroup: input.qualifiersPerGroup }
-        : {}),
-      registrationStartDate: input.registrationStartDate,
-      registrationEndDate: input.registrationEndDate,
-      startDate: input.startDate,
-      endDate: input.endDate,
-      venue: input.venue.trim(),
-      status: TournamentStatus.DRAFT,
-      organizerId,
-    },
-    include: tournamentInclude,
-  });
+  const tournament = await prisma.$transaction(async (tx) => {
+    const created = await tx.tournament.create({
+      data: {
+        name: input.name.trim(),
+        description: input.description.trim(),
+        sport: input.sport.trim(),
+        format: input.format.trim(),
+        registrationType: input.registrationType,
+        maxParticipants: input.maxParticipants,
+        minTeamSize:
+          input.registrationType === RegistrationType.TEAM
+            ? (input.minTeamSize ?? null)
+            : null,
+        maxTeamSize:
+          input.registrationType === RegistrationType.TEAM
+            ? (input.maxTeamSize ?? null)
+            : null,
+        ...(input.leaderboardWinPoints !== undefined
+          ? { leaderboardWinPoints: input.leaderboardWinPoints }
+          : {}),
+        ...(input.leaderboardDrawPoints !== undefined
+          ? { leaderboardDrawPoints: input.leaderboardDrawPoints }
+          : {}),
+        ...(input.leaderboardLossPoints !== undefined
+          ? { leaderboardLossPoints: input.leaderboardLossPoints }
+          : {}),
+        ...(input.groupCount !== undefined ? { groupCount: input.groupCount } : {}),
+        ...(input.qualifiersPerGroup !== undefined
+          ? { qualifiersPerGroup: input.qualifiersPerGroup }
+          : {}),
+        registrationStartDate: input.registrationStartDate,
+        registrationEndDate: input.registrationEndDate,
+        startDate: input.startDate,
+        endDate: input.endDate,
+        venue: input.venue.trim(),
+        status: TournamentStatus.DRAFT,
+        organizerId,
+      },
+      include: tournamentInclude,
+    });
 
-  await createAuditLog({
-    actorId: organizerId,
-    action: AuditAction.TOURNAMENT_CREATED,
-    entityType: 'Tournament',
-    entityId: tournament.id,
-    details: { name: tournament.name, format: tournament.format, status: tournament.status },
+    await createAuditLogTx(tx, {
+      actorId: organizerId,
+      action: AuditAction.TOURNAMENT_CREATED,
+      entityType: 'Tournament',
+      entityId: created.id,
+      details: { name: created.name, format: created.format, status: created.status },
+    });
+
+    return created;
   });
   return formatTournament(tournament);
 }
@@ -504,57 +507,108 @@ export async function updateTournament(
     );
   }
 
-  const updated = await prisma.tournament.update({
-    where: { id: tournamentId },
-    data: {
-      ...(input.name !== undefined ? { name: input.name.trim() } : {}),
-      ...(input.description !== undefined ? { description: input.description.trim() } : {}),
-      ...(input.sport !== undefined ? { sport: input.sport.trim() } : {}),
-      ...(input.format !== undefined ? { format: input.format.trim() } : {}),
-      ...(input.registrationType !== undefined
-        ? { registrationType: input.registrationType }
-        : {}),
-      ...(input.maxParticipants !== undefined
-        ? { maxParticipants: input.maxParticipants }
-        : {}),
-      ...(input.leaderboardWinPoints !== undefined
-        ? { leaderboardWinPoints: input.leaderboardWinPoints }
-        : {}),
-      ...(input.leaderboardDrawPoints !== undefined
-        ? { leaderboardDrawPoints: input.leaderboardDrawPoints }
-        : {}),
-      ...(input.groupCount !== undefined ? { groupCount: input.groupCount } : {}),
-      ...(input.qualifiersPerGroup !== undefined
-        ? { qualifiersPerGroup: input.qualifiersPerGroup }
-        : {}),
-      ...(input.leaderboardLossPoints !== undefined
-        ? { leaderboardLossPoints: input.leaderboardLossPoints }
-        : {}),
-      ...(nextRegistrationType === RegistrationType.INDIVIDUAL
-        ? { minTeamSize: null, maxTeamSize: null }
-        : {
-            ...(input.minTeamSize !== undefined ? { minTeamSize: input.minTeamSize } : {}),
-            ...(input.maxTeamSize !== undefined ? { maxTeamSize: input.maxTeamSize } : {}),
-          }),
-      ...(input.registrationStartDate !== undefined
-        ? { registrationStartDate: input.registrationStartDate }
-        : {}),
-      ...(input.registrationEndDate !== undefined
-        ? { registrationEndDate: input.registrationEndDate }
-        : {}),
-      ...(input.startDate !== undefined ? { startDate: input.startDate } : {}),
-      ...(input.endDate !== undefined ? { endDate: input.endDate } : {}),
-      ...(input.venue !== undefined ? { venue: input.venue.trim() } : {}),
-    },
-    include: tournamentInclude,
+  const updated = await prisma.$transaction(async (tx) => {
+    const saved = await tx.tournament.update({
+      where: { id: tournamentId },
+      data: {
+        ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+        ...(input.description !== undefined ? { description: input.description.trim() } : {}),
+        ...(input.sport !== undefined ? { sport: input.sport.trim() } : {}),
+        ...(input.format !== undefined ? { format: input.format.trim() } : {}),
+        ...(input.registrationType !== undefined
+          ? { registrationType: input.registrationType }
+          : {}),
+        ...(input.maxParticipants !== undefined
+          ? { maxParticipants: input.maxParticipants }
+          : {}),
+        ...(input.leaderboardWinPoints !== undefined
+          ? { leaderboardWinPoints: input.leaderboardWinPoints }
+          : {}),
+        ...(input.leaderboardDrawPoints !== undefined
+          ? { leaderboardDrawPoints: input.leaderboardDrawPoints }
+          : {}),
+        ...(input.groupCount !== undefined ? { groupCount: input.groupCount } : {}),
+        ...(input.qualifiersPerGroup !== undefined
+          ? { qualifiersPerGroup: input.qualifiersPerGroup }
+          : {}),
+        ...(input.leaderboardLossPoints !== undefined
+          ? { leaderboardLossPoints: input.leaderboardLossPoints }
+          : {}),
+        ...(nextRegistrationType === RegistrationType.INDIVIDUAL
+          ? { minTeamSize: null, maxTeamSize: null }
+          : {
+              ...(input.minTeamSize !== undefined ? { minTeamSize: input.minTeamSize } : {}),
+              ...(input.maxTeamSize !== undefined ? { maxTeamSize: input.maxTeamSize } : {}),
+            }),
+        ...(input.registrationStartDate !== undefined
+          ? { registrationStartDate: input.registrationStartDate }
+          : {}),
+        ...(input.registrationEndDate !== undefined
+          ? { registrationEndDate: input.registrationEndDate }
+          : {}),
+        ...(input.startDate !== undefined ? { startDate: input.startDate } : {}),
+        ...(input.endDate !== undefined ? { endDate: input.endDate } : {}),
+        ...(input.venue !== undefined ? { venue: input.venue.trim() } : {}),
+      },
+      include: tournamentInclude,
+    });
+
+    await createAuditLogTx(tx, {
+      actorId: requester.id,
+      action: AuditAction.TOURNAMENT_UPDATED,
+      entityType: 'Tournament',
+      entityId: saved.id,
+      details: { updatedFields: Object.keys(input) },
+    });
+
+    return saved;
   });
 
-  await createAuditLog({
-    actorId: requester.id,
-    action: AuditAction.TOURNAMENT_UPDATED,
-    entityType: 'Tournament',
-    entityId: updated.id,
-    details: { updatedFields: Object.keys(input) },
+  return formatTournament(updated);
+}
+
+async function transitionTournamentStatus(
+  tournamentId: string,
+  requester: { id: string; role: Role },
+  expectedStatus: TournamentStatus,
+  nextStatus: TournamentStatus,
+  auditAction: AuditAction,
+  invalidTransitionMessage: (currentStatus: TournamentStatus) => string
+) {
+  const existing = await prisma.tournament.findUnique({
+    where: { id: tournamentId },
+  });
+
+  if (!existing) {
+    throw new AppError(404, 'Tournament not found.', 'TOURNAMENT_NOT_FOUND');
+  }
+
+  assertTournamentOwnerOrAdmin(existing.organizerId, requester);
+
+  if (existing.status !== expectedStatus) {
+    throw new AppError(
+      409,
+      invalidTransitionMessage(existing.status),
+      'INVALID_STATUS_TRANSITION'
+    );
+  }
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const saved = await tx.tournament.update({
+      where: { id: tournamentId },
+      data: { status: nextStatus },
+      include: tournamentInclude,
+    });
+
+    await createAuditLogTx(tx, {
+      actorId: requester.id,
+      action: auditAction,
+      entityType: 'Tournament',
+      entityId: saved.id,
+      details: { status: nextStatus },
+    });
+
+    return saved;
   });
 
   return formatTournament(updated);
@@ -564,111 +618,45 @@ export async function publishTournament(
   tournamentId: string,
   requester: { id: string; role: Role }
 ) {
-  const existing = await prisma.tournament.findUnique({
-    where: { id: tournamentId },
-  });
-
-  if (!existing) {
-    throw new AppError(404, 'Tournament not found.', 'TOURNAMENT_NOT_FOUND');
-  }
-
-  assertTournamentOwnerOrAdmin(existing.organizerId, requester);
-
-  if (existing.status !== TournamentStatus.DRAFT) {
-    throw new AppError(
-      409,
-      `Cannot publish tournament from status ${existing.status}. Only DRAFT tournaments can be published.`,
-      'INVALID_STATUS_TRANSITION'
-    );
-  }
-
-  const updated = await prisma.tournament.update({
-    where: { id: tournamentId },
-    data: { status: TournamentStatus.PUBLISHED },
-    include: tournamentInclude,
-  });
-
-  await createAuditLog({
-    actorId: requester.id,
-    action: AuditAction.TOURNAMENT_PUBLISHED,
-    entityType: 'Tournament',
-    entityId: updated.id,
-    details: { status: TournamentStatus.PUBLISHED },
-  });
-
-  return formatTournament(updated);
+  return transitionTournamentStatus(
+    tournamentId,
+    requester,
+    TournamentStatus.DRAFT,
+    TournamentStatus.PUBLISHED,
+    AuditAction.TOURNAMENT_PUBLISHED,
+    (status) =>
+      `Cannot publish tournament from status ${status}. Only DRAFT tournaments can be published.`
+  );
 }
 
 export async function closeTournamentRegistration(
   tournamentId: string,
   requester: { id: string; role: Role }
 ) {
-  const existing = await prisma.tournament.findUnique({ where: { id: tournamentId } });
-  if (!existing) {
-    throw new AppError(404, 'Tournament not found.', 'TOURNAMENT_NOT_FOUND');
-  }
-  assertTournamentOwnerOrAdmin(existing.organizerId, requester);
-
-  if (existing.status !== TournamentStatus.PUBLISHED) {
-    throw new AppError(
-      409,
-      `Cannot close registration from status ${existing.status}. Only PUBLISHED tournaments can be closed.`,
-      'INVALID_STATUS_TRANSITION'
-    );
-  }
-
-  const updated = await prisma.tournament.update({
-    where: { id: tournamentId },
-    data: { status: TournamentStatus.REGISTRATION_CLOSED },
-    include: tournamentInclude,
-  });
-  await createAuditLog({
-    actorId: requester.id,
-    action: AuditAction.TOURNAMENT_UPDATED,
-    entityType: 'Tournament',
-    entityId: tournamentId,
-    details: { status: TournamentStatus.REGISTRATION_CLOSED },
-  });
-  return formatTournament(updated);
+  return transitionTournamentStatus(
+    tournamentId,
+    requester,
+    TournamentStatus.PUBLISHED,
+    TournamentStatus.REGISTRATION_CLOSED,
+    AuditAction.TOURNAMENT_UPDATED,
+    (status) =>
+      `Cannot close registration from status ${status}. Only PUBLISHED tournaments can be closed.`
+  );
 }
 
 export async function unpublishTournament(
   tournamentId: string,
   requester: { id: string; role: Role }
 ) {
-  const existing = await prisma.tournament.findUnique({
-    where: { id: tournamentId },
-  });
-
-  if (!existing) {
-    throw new AppError(404, 'Tournament not found.', 'TOURNAMENT_NOT_FOUND');
-  }
-
-  assertTournamentOwnerOrAdmin(existing.organizerId, requester);
-
-  if (existing.status !== TournamentStatus.PUBLISHED) {
-    throw new AppError(
-      409,
-      `Cannot unpublish tournament from status ${existing.status}. Only PUBLISHED tournaments can be unpublished.`,
-      'INVALID_STATUS_TRANSITION'
-    );
-  }
-
-  const updated = await prisma.tournament.update({
-    where: { id: tournamentId },
-    data: { status: TournamentStatus.DRAFT },
-    include: tournamentInclude,
-  });
-
-  await createAuditLog({
-    actorId: requester.id,
-    action: AuditAction.TOURNAMENT_UNPUBLISHED,
-    entityType: 'Tournament',
-    entityId: updated.id,
-    details: { status: TournamentStatus.DRAFT },
-  });
-
-  return formatTournament(updated);
+  return transitionTournamentStatus(
+    tournamentId,
+    requester,
+    TournamentStatus.PUBLISHED,
+    TournamentStatus.DRAFT,
+    AuditAction.TOURNAMENT_UNPUBLISHED,
+    (status) =>
+      `Cannot unpublish tournament from status ${status}. Only PUBLISHED tournaments can be unpublished.`
+  );
 }
 
 export async function cancelTournament(
@@ -719,16 +707,16 @@ export async function cancelTournament(
         });
       }
     }
+    await createAuditLogTx(tx, {
+      actorId: requester.id,
+      action: AuditAction.TOURNAMENT_CANCELLED,
+      entityType: 'Tournament',
+      entityId: tournamentId,
+      details: { status: TournamentStatus.CANCELLED },
+    });
     return tournament;
   });
 
-  await createAuditLog({
-    actorId: requester.id,
-    action: AuditAction.TOURNAMENT_CANCELLED,
-    entityType: 'Tournament',
-    entityId: tournamentId,
-    details: { status: TournamentStatus.CANCELLED },
-  });
   return formatTournament(updated);
 }
 
